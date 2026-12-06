@@ -18,16 +18,27 @@ jobs:
         include:
           - { name: macos-appleclang, os: macos-latest }
           - { name: windows-msvc, os: windows-latest }
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: C:/vcpkg-binary-cache
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
 
+      # vcpkg's built packages, restored from the latest run and saved under a new key each run.
+      - name: vcpkg binary cache
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('.github/workflows/platforms.yml') }}-${{ github.run_id }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ hashFiles('.github/workflows/platforms.yml') }}-
+
       - name: Dependencies
         run: |
           if [ "$RUNNER_OS" = macOS ]; then brew install ninja libomp nlohmann-json
-          else vcpkg install nlohmann-json:x64-windows; fi
+          else mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" && vcpkg install nlohmann-json:x64-windows; fi
 
       - name: Configure
         run: |
