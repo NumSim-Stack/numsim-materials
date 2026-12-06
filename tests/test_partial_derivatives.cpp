@@ -1,7 +1,5 @@
 #include <gtest/gtest.h>
-#ifndef _WIN32
-#include <pthread.h>
-#endif
+#include "posix_threads.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
