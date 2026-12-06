@@ -131,11 +131,6 @@ target_include_directories(${PROJECT_NAME}
 target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_23)
 # MSVC: the tensor templates exceed the default number of sections per object file.
 target_compile_options(${PROJECT_NAME} INTERFACE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
-# The UMAT layer declares Abaqus's xit_ weak so it links without Abaqus; Apple's linker
-# still needs to be told that the symbol may stay undefined (it then resolves to null).
-if(APPLE)
-  target_link_options(${PROJECT_NAME} INTERFACE "LINKER:-U,_xit_")
-endif()
 # one value for every translation unit using the target: the checks change inline function bodies
 if(NUMSIM_MATERIALS_DEBUG_CHECKS STREQUAL "AUTO")
   target_compile_definitions(${PROJECT_NAME} INTERFACE
