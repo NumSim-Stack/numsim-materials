@@ -129,6 +129,8 @@ target_include_directories(${PROJECT_NAME}
 )
 
 target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_23)
+# MSVC: the tensor templates exceed the default number of sections per object file.
+target_compile_options(${PROJECT_NAME} INTERFACE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 # one value for every translation unit using the target: the checks change inline function bodies
 if(NUMSIM_MATERIALS_DEBUG_CHECKS STREQUAL "AUTO")
   target_compile_definitions(${PROJECT_NAME} INTERFACE

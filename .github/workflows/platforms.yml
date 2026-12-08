@@ -1,0 +1,61 @@
+name: Platforms
+# macOS and Windows builds with the test suite; Linux, the sanitizer variants and the other
+# toolchains stay in the main CI workflow.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: build-and-test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-appleclang, os: macos-latest }
+          - { name: windows-msvc, os: windows-latest }
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: C:/vcpkg-binary-cache
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # vcpkg's built packages, restored from the latest run and saved under a new key each run.
+      - name: vcpkg binary cache
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('.github/workflows/platforms.yml') }}-${{ github.run_id }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ hashFiles('.github/workflows/platforms.yml') }}-
+
+      - name: Dependencies
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install ninja libomp nlohmann-json
+          else mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" && vcpkg install nlohmann-json:x64-windows; fi
+
+      - name: Configure
+        run: |
+          args=(-S . -B build -DCMAKE_BUILD_TYPE=Release -DNUMSIM_PREFER_SIBLINGS=OFF -DNUMSIM_MATERIALS_BUILD_TESTS=ON -DNUMSIM_SANITIZER_TESTS=OFF -DNUMSIM_MATERIALS_BUILD_REPORTS=OFF -DNUMSIM_MATERIALS_REPORT_TESTS=OFF -DNUMSIM_MATERIALS_BUILD_EXAMPLES=OFF -DNUMSIM_MATERIALS_BUILD_BENCHMARK=OFF -DNUMSIM_MATERIALS_ENABLE_PLOTTING=OFF -DNUMSIM_MATERIALS_DEBUG_CHECKS=ON)
+          if [ "$RUNNER_OS" = macOS ]; then
+            args+=(-G Ninja -DOpenMP_ROOT="$(brew --prefix libomp)")
+          else
+            # The LLVM OpenMP runtime: MSVC's default OpenMP 2.0 is too old for the loops here.
+            args+=(-DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DOpenMP_RUNTIME_MSVC=llvm)
+          fi
+          cmake "${args[@]}"
+
+      - name: Build
+        # Ninja keeps going after an error, so one run lists every file that fails.
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then cmake --build build --parallel 4 -- -k 0
+          else cmake --build build --config Release --parallel 4; fi
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure -j 4

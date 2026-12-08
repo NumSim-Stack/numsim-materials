@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include <pthread.h>
+#include "posix_threads.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1165,6 +1165,9 @@ TEST(PartialDerivatives, AnAccumulatingRankEightProductFitsASmallThreadStack) {
 #if !defined(__OPTIMIZE__) || defined(NM_TEST_ASAN)
   GTEST_SKIP() << "unoptimised or ASan builds keep tmech's contraction temporaries in the frame";
 #endif
+#ifdef _WIN32
+  GTEST_SKIP() << "sets the thread stack size through pthreads";
+#else
   auto P{nm::derivatives::make_value<T, 3>(8)}, in{nm::derivatives::make_value<T, 3>(8)}, out{nm::derivatives::make_value<T, 3>(8)},
       scratch{nm::derivatives::make_value<T, 3>(8)};
   struct job {
@@ -1183,6 +1186,7 @@ TEST(PartialDerivatives, AnAccumulatingRankEightProductFitsASmallThreadStack) {
   ASSERT_EQ(pthread_create(&thread, &attr, run, &j), 0);
   pthread_join(thread, nullptr);
   pthread_attr_destroy(&attr);
+#endif
 }
 
 TEST(PartialDerivatives, TheScalarFoldScalesThroughTmech) {
