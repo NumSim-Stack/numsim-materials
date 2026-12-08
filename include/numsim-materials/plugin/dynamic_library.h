@@ -26,7 +26,8 @@ public:
   /// Throws std::runtime_error with the operating system's message.
   static dynamic_library open(std::filesystem::path const &file) {
 #if defined(_WIN32)
-    HMODULE const h{::LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)};
+    HMODULE const h{::LoadLibraryExW(
+        file.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)};
     if (!h)
       throw std::runtime_error{"LoadLibrary failed: " + last_error()};
 #else

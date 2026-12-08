@@ -1,7 +1,7 @@
 # numsim_materials_add_plugin(<target>
 #     [SOURCES <files...>]
 #     [HEADER <file> MATERIALS <name=Template...> [TRAITS <type>]]
-#     [LINK <targets...>] [DEFINITIONS <defs...>])
+#     [LINK <targets...>] [DEFINITIONS <defs...>] [OPTIONS <compile options...>])
 #
 # Builds <target> as a loadable material plugin (a MODULE library) that numsim::materials::plugin::load_plugin()
 # can load. SOURCES holds hand-written translation units that use NUMSIM_MATERIALS_PLUGIN. HEADER with
@@ -9,7 +9,7 @@
 # template over the traits policy (default numsim::materials::material_policy_default), under "name".
 # Symbols are hidden, so the plugin shares nothing with the host but the entry points.
 function(numsim_materials_add_plugin target)
-  cmake_parse_arguments(ARG "" "HEADER;TRAITS" "SOURCES;MATERIALS;LINK;DEFINITIONS" ${ARGN})
+  cmake_parse_arguments(ARG "" "HEADER;TRAITS" "SOURCES;MATERIALS;LINK;DEFINITIONS;OPTIONS" ${ARGN})
   set(_sources ${ARG_SOURCES})
   if(ARG_HEADER OR ARG_MATERIALS)
     if(NOT ARG_HEADER OR NOT ARG_MATERIALS)
@@ -28,7 +28,13 @@ function(numsim_materials_add_plugin target)
       if(NOT _item MATCHES "^([^=]+)=(.+)$")
         message(FATAL_ERROR "numsim_materials_add_plugin(${target}): '${_item}' is not name=Template")
       endif()
-      string(APPEND _body "  reg.add<${CMAKE_MATCH_2}<${ARG_TRAITS}>>(\"${CMAKE_MATCH_1}\");\n")
+      set(_name "${CMAKE_MATCH_1}")
+      set(_template "${CMAKE_MATCH_2}")
+      if(NOT _name MATCHES "^[A-Za-z_][A-Za-z0-9_]*$" OR NOT _template MATCHES "^[A-Za-z_][A-Za-z0-9_:]*$")
+        message(FATAL_ERROR "numsim_materials_add_plugin(${target}): '${_item}': the name must be an identifier "
+                            "and the template a (qualified) C++ name")
+      endif()
+      string(APPEND _body "  reg.add<${_template}<${ARG_TRAITS}>>(\"${_name}\");\n")
     endforeach()
     set(_generated "${CMAKE_CURRENT_BINARY_DIR}/${target}_plugin.cpp")
     file(GENERATE OUTPUT "${_generated}" CONTENT
@@ -42,6 +48,7 @@ function(numsim_materials_add_plugin target)
   add_library(${target} MODULE ${_sources})
   target_link_libraries(${target} PRIVATE numsim-materials::numsim-materials ${ARG_LINK})
   target_compile_definitions(${target} PRIVATE ${ARG_DEFINITIONS})
+  target_compile_options(${target} PRIVATE ${ARG_OPTIONS})
   set_target_properties(${target} PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON

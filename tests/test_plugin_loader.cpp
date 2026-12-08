@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -34,8 +35,9 @@ constexpr double G{76.92};
 struct response {
   std::array<double, 9> stress;
   std::array<double, 81> tangent;
-  bool operator==(response const &) const = default;
 };
+
+bool identical_bits(response const &a, response const &b) { return std::memcmp(&a, &b, sizeof(response)) == 0; }
 
 response evaluate(std::string const &type, double stretch = 1.2) {
   ctx_type ctx;
@@ -93,7 +95,7 @@ TEST(PluginLoader, MaterialFromAPluginMatchesTheBuiltInOneBitForBit) {
   auto const plugin{nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NEO_HOOKE)};
   EXPECT_EQ(plugin.materials(), std::vector<std::string>{"plugin_neo_hooke"});
   EXPECT_TRUE(factory_type::instance().contains("plugin_neo_hooke"));
-  EXPECT_TRUE(evaluate("plugin_neo_hooke") == evaluate("neo_hooke"));
+  EXPECT_TRUE(identical_bits(evaluate("plugin_neo_hooke"), evaluate("neo_hooke")));
   EXPECT_NE(evaluate("plugin_neo_hooke").stress[0], 0.0);
 }
 
@@ -101,9 +103,9 @@ TEST(PluginLoader, TwoPluginsAreIndependent) {
   nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NEO_HOOKE);
   auto const second{nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_SAINT_VENANT_KIRCHHOFF)};
   EXPECT_EQ(second.materials(), std::vector<std::string>{"plugin_saint_venant_kirchhoff"});
-  EXPECT_TRUE(evaluate("plugin_neo_hooke") == evaluate("neo_hooke"));
-  EXPECT_TRUE(evaluate("plugin_saint_venant_kirchhoff") == evaluate("saint_venant_kirchhoff"));
-  EXPECT_FALSE(evaluate("plugin_neo_hooke") == evaluate("plugin_saint_venant_kirchhoff"));
+  EXPECT_TRUE(identical_bits(evaluate("plugin_neo_hooke"), evaluate("neo_hooke")));
+  EXPECT_TRUE(identical_bits(evaluate("plugin_saint_venant_kirchhoff"), evaluate("saint_venant_kirchhoff")));
+  EXPECT_FALSE(identical_bits(evaluate("plugin_neo_hooke"), evaluate("plugin_saint_venant_kirchhoff")));
 }
 
 TEST(PluginLoader, LoadingThePluginAgainChangesNothing) {
@@ -128,9 +130,12 @@ TEST(PluginLoader, MissingFileIsReported) {
 }
 
 TEST(PluginLoader, AFileThatIsNoLibraryIsRefusedBySystem) {
-  auto const file{fs::path{NUMSIM_TEST_TEMP_DIR} / "plugin_loader_text_file.so"};
+  auto const file{fs::path{NUMSIM_TEST_TEMP_DIR} / ("plugin_loader_text_file" NUMSIM_TEST_VARIANT ".so")};
   std::ofstream{file} << "this is not a shared library\n";
-  EXPECT_EQ(kind_of([&] { nm::plugin::load_plugin(file); }), error_kind::load_failed);
+  auto const run{[&] { nm::plugin::load_plugin(file); }};
+  EXPECT_EQ(kind_of(run), error_kind::load_failed);
+  EXPECT_NE(message_of(run).find("plugin_loader_text_file"), std::string::npos);
+  EXPECT_GT(message_of(run).size(), std::string{"plugin_loader_text_file"}.size() + 20); // the system's reason follows
   fs::remove(file);
 }
 
@@ -143,6 +148,7 @@ TEST(PluginLoader, ALibraryWithoutEntryPointsIsNotAPlugin) {
 TEST(PluginLoader, AnotherAbiVersionIsRefusedBeforeAnythingElseIsRead) {
   auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_BAD_ABI); }};
   EXPECT_EQ(kind_of(run), error_kind::abi_mismatch);
+  // the plugin's stamp is otherwise garbage: only a loader that checks the version first reports this
   EXPECT_NE(message_of(run).find("ABI version"), std::string::npos);
 }
 
@@ -154,9 +160,41 @@ TEST(PluginLoader, AnotherBuildIsRefusedAndBothBuildsAreNamed) {
   EXPECT_NE(text.find(nm::plugin::make_stamp<policy>().build), std::string::npos);
 }
 
-TEST(PluginLoader, AnotherInterfaceLayoutIsRefused) {
-  EXPECT_EQ(kind_of([] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_BAD_LAYOUT); }), error_kind::abi_mismatch);
+TEST(PluginLoader, AnotherLayoutIsRefusedAndTheTypeIsNamed) {
+  auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_BAD_LAYOUT); }};
+  EXPECT_EQ(kind_of(run), error_kind::abi_mismatch);
+  auto const text{message_of(run)};
+  EXPECT_NE(text.find("factory is"), std::string::npos);
+  EXPECT_EQ(text.find("tensor rank"), std::string::npos); // only the entry that differs
 }
+
+TEST(PluginLoader, AnotherLibraryVersionIsRefusedAndBothAreNamed) {
+  auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_BAD_VERSIONS); }};
+  EXPECT_EQ(kind_of(run), error_kind::abi_mismatch);
+  auto const text{message_of(run)};
+  EXPECT_NE(text.find("numsim-core 0.0.0"), std::string::npos);
+  EXPECT_NE(text.find(std::string{"numsim-materials "} + NUMSIM_MATERIALS_VERSION), std::string::npos);
+}
+
+TEST(PluginLoader, TheStampNamesTheVersionsAndTheLayout) {
+  auto const s{nm::plugin::make_stamp<policy>()};
+  EXPECT_NE(std::string{s.versions}.find(NUMSIM_MATERIALS_TMECH_VERSION), std::string::npos);
+  EXPECT_NE(std::string{s.build}.find("checks="), std::string::npos);
+  EXPECT_EQ(s.layout_count, nm::plugin::layout_of<policy>().size());
+#if defined(__clang__)
+  // clang must not assume unique vtables, or a cast of a plugin's property to its final class fails
+  EXPECT_EQ(std::string{s.build}.find("unique-vtables-assumed"), std::string::npos);
+#endif
+}
+
+#if defined(NUMSIM_TEST_PLUGIN_WIDE_SIMD) && !defined(__AVX__)
+TEST(PluginLoader, APluginBuiltForWiderSimdIsRefusedBecauseTensorsLayOutDifferently) {
+  auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_WIDE_SIMD); }};
+  EXPECT_EQ(kind_of(run), error_kind::abi_mismatch);
+  EXPECT_NE(message_of(run).find("tensor rank 2 is"), std::string::npos);
+  EXPECT_FALSE(factory_type::instance().contains("plugin_wide_simd"));
+}
+#endif
 
 TEST(PluginLoader, APluginForAnotherTraitsPolicyIsRefused) {
   auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_2D); }};
@@ -174,12 +212,44 @@ TEST(PluginLoader, ABuiltInNameIsNotOverwrittenAndNothingOfThePluginIsRegistered
   EXPECT_FALSE(factory_type::instance().contains("plugin_conflict_fresh"));
 }
 
-TEST(PluginLoader, ANameOfAnotherPluginIsAConflictToo) {
+TEST(PluginLoader, ANameOfAnotherPluginIsAConflict) {
   nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NEO_HOOKE);
-  auto &factory{factory_type::instance()};
+  auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_SAME_NAME); }};
+  EXPECT_EQ(kind_of(run), error_kind::name_conflict);
+  EXPECT_NE(message_of(run).find("'plugin_neo_hooke'"), std::string::npos);
+  EXPECT_TRUE(identical_bits(evaluate("plugin_neo_hooke"), evaluate("neo_hooke"))); // the first one still serves
+}
+
+TEST(PluginLoader, ACopyOfALoadedPluginIsAnotherFileAndConflicts) {
+  auto const first{nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NEO_HOOKE)};
+  auto const copy{fs::path{NUMSIM_TEST_TEMP_DIR} / ("plugin_loader_copy" NUMSIM_TEST_VARIANT +
+                                                    fs::path{NUMSIM_TEST_PLUGIN_NEO_HOOKE}.extension().string())};
+  std::error_code ec;
+  fs::copy_file(NUMSIM_TEST_PLUGIN_NEO_HOOKE, copy, fs::copy_options::overwrite_existing, ec);
+  ASSERT_FALSE(ec) << ec.message();
+  EXPECT_EQ(kind_of([&] { nm::plugin::load_plugin(copy); }), error_kind::name_conflict);
+  fs::remove(copy, ec);
+}
+
+TEST(PluginLoader, AHardLinkToALoadedPluginIsTheSamePlugin) {
+  auto const first{nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NEO_HOOKE)};
+  auto const link{fs::path{NUMSIM_TEST_TEMP_DIR} / ("plugin_loader_link" NUMSIM_TEST_VARIANT +
+                                                    fs::path{NUMSIM_TEST_PLUGIN_NEO_HOOKE}.extension().string())};
+  std::error_code ec;
+  fs::remove(link, ec);
+  fs::create_hard_link(NUMSIM_TEST_PLUGIN_NEO_HOOKE, link, ec);
+  if (ec)
+    GTEST_SKIP() << "no hard links here: " << ec.message();
+  auto const again{nm::plugin::load_plugin(link)};
+  EXPECT_EQ(again.path(), first.path());
+  fs::remove(link, ec);
+}
+
+TEST(PluginLoader, AnOffersNameAlreadyInTheFactoryIsReportedByTheRegistrar) {
+  nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NEO_HOOKE);
   nm::plugin::registrar<policy> offered;
   offered.add<nm::neo_hooke<policy>>("plugin_neo_hooke");
-  EXPECT_EQ(offered.conflict(factory), "plugin_neo_hooke");
+  EXPECT_EQ(offered.conflict(factory_type::instance()), "plugin_neo_hooke");
 }
 
 TEST(PluginLoader, ANameRegisteredTwiceByOnePluginIsAConflict) {
@@ -192,6 +262,12 @@ TEST(PluginLoader, AnExceptionOfTheRegistrationCodeBecomesAnError) {
   auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_THROWS); }};
   EXPECT_EQ(kind_of(run), error_kind::registration_failed);
   EXPECT_NE(message_of(run).find("the registration code failed"), std::string::npos);
+}
+
+TEST(PluginLoader, AnExceptionThatIsNoStdExceptionBecomesAnError) {
+  auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_THROWS_INT); }};
+  EXPECT_EQ(kind_of(run), error_kind::registration_failed);
+  EXPECT_NE(message_of(run).find("unknown exception"), std::string::npos);
 }
 
 TEST(PluginLoader, AMaterialNeedsAName) {
@@ -209,7 +285,7 @@ TEST(PluginLoader, ThePluginsParameterSchemaApplies) {
   nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NEO_HOOKE);
   ctx_type ctx;
   nlohmann::json const model{{"name", "model"}, {"type", "plugin_neo_hooke"}, {"K", K}};
-  EXPECT_THROW(nm::create_from_json(ctx, model), std::exception); // G and the sources are required
+  EXPECT_THROW(nm::create_from_json(ctx, model), std::invalid_argument); // G and the sources are required
 }
 
 } // namespace

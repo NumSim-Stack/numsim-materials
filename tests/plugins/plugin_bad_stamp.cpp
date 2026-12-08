@@ -1,22 +1,45 @@
 // A plugin whose stamp is wrong in one way, chosen by NUMSIM_TEST_BAD_STAMP:
-// 1: another ABI version, 2: another build, 3: another material interface size.
+// 1: another ABI version and nothing else valid, 2: another build, 3: another layout, 4: other library versions.
+#include <array>
+
 #include "numsim-materials/plugin/plugin_abi.h"
 
 namespace nm = numsim::materials;
 using policy = nm::material_policy_default;
 
-extern "C" NUMSIM_MATERIALS_PLUGIN_EXPORT nm::plugin::stamp const *numsim_materials_plugin_stamp() noexcept {
-  static nm::plugin::stamp const s{[] {
-    auto s{nm::plugin::make_stamp<policy>()};
+namespace {
+
+nm::plugin::stamp bad_stamp() {
+  auto s{nm::plugin::make_stamp<policy>()};
 #if NUMSIM_TEST_BAD_STAMP == 1
-    s.abi_version += 1;
+  // a stamp of another version has no meaning beyond its version: the loader must not read the rest
+  s.abi_version += 1;
+  s.struct_size = 1;
+  s.build = nullptr;
+  s.traits = nullptr;
+  s.versions = nullptr;
+  s.layout = nullptr;
+  s.layout_count = 1000;
 #elif NUMSIM_TEST_BAD_STAMP == 2
-    s.build = "gcc-1 libstdc++-abi1";
-#else
-    s.interface_size += 8;
-#endif
-    return s;
+  s.build = "gcc-1 libstdc++-abi1";
+#elif NUMSIM_TEST_BAD_STAMP == 3
+  static auto table{[&] {
+    std::array<nm::plugin::layout_entry, 15> t{};
+    std::copy_n(s.layout, t.size(), t.begin());
+    t[12].size += 8; // the factory
+    return t;
   }()};
+  s.layout = table.data();
+#else
+  s.versions = "numsim-materials 0.0.0, numsim-core 0.0.0, tmech 0.0.0";
+#endif
+  return s;
+}
+
+} // namespace
+
+extern "C" NUMSIM_MATERIALS_PLUGIN_EXPORT nm::plugin::stamp const *numsim_materials_plugin_stamp() noexcept {
+  static nm::plugin::stamp const s{bad_stamp()};
   return &s;
 }
 
