@@ -7,4 +7,5 @@ foreach(_dep @NUMSIM_MATERIALS_EXPORTED_DEPS@)
 endforeach()
 
 include("${CMAKE_CURRENT_LIST_DIR}/@PROJECT_NAME@Targets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/NumSimMaterialsPlugin.cmake")
 check_required_components("@PROJECT_NAME@")
