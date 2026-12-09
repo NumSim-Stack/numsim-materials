@@ -22,16 +22,24 @@
 /// cannot fix -- a missing material, an undersized history buffer, a property
 /// that does not exist -- must therefore say so explicitly by throwing
 /// fatal_error.
+// The type information of an exception must be one object for a program and its plugins, so the classes are
+// visible even when the including code is built with hidden visibility.
+#if defined(_WIN32)
+#define NUMSIM_MATERIALS_EXCEPTION_API
+#else
+#define NUMSIM_MATERIALS_EXCEPTION_API __attribute__((visibility("default")))
+#endif
+
 namespace numsim::materials {
 
 /// A setup fault. No cutback can fix it.
-class fatal_error : public std::runtime_error {
+class NUMSIM_MATERIALS_EXCEPTION_API fatal_error : public std::runtime_error {
 public:
   using std::runtime_error::runtime_error;
 };
 
 /// A numerical failure at this increment size. Retry smaller.
-class cutback_error : public std::runtime_error {
+class NUMSIM_MATERIALS_EXCEPTION_API cutback_error : public std::runtime_error {
 public:
   using std::runtime_error::runtime_error;
 };

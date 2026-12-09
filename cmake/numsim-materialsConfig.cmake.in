@@ -8,4 +8,6 @@ endforeach()
 
 include("${CMAKE_CURRENT_LIST_DIR}/@PROJECT_NAME@Targets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/NumSimMaterialsPlugin.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/NumSimMaterialsCompiler.cmake")
+numsim_materials_apply_compiler_options(numsim-materials::numsim-materials)
 check_required_components("@PROJECT_NAME@")

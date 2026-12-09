@@ -71,8 +71,14 @@
 #else
 #define NUMSIM_MATERIALS_BUILD_CRT "static"
 #endif
-#define NUMSIM_MATERIALS_BUILD_STDLIB \
-  " msvc-stl crt-" NUMSIM_MATERIALS_BUILD_CRT " iterator-debug-" NUMSIM_MATERIALS_STRINGIZE(_ITERATOR_DEBUG_LEVEL)
+#ifdef _DEBUG
+#define NUMSIM_MATERIALS_BUILD_CRT_DEBUG " debug-crt"
+#else
+#define NUMSIM_MATERIALS_BUILD_CRT_DEBUG ""
+#endif
+#define NUMSIM_MATERIALS_BUILD_STDLIB                                                                                  \
+  " msvc-stl crt-" NUMSIM_MATERIALS_BUILD_CRT NUMSIM_MATERIALS_BUILD_CRT_DEBUG                                           \
+  " iterator-debug-" NUMSIM_MATERIALS_STRINGIZE(_ITERATOR_DEBUG_LEVEL)
 #else
 #define NUMSIM_MATERIALS_BUILD_STDLIB " unknown-stdlib"
 #endif
@@ -86,6 +92,8 @@
 #define NUMSIM_MATERIALS_BUILD_SANITIZER " asan"
 #elif defined(__SANITIZE_THREAD__) || NUMSIM_MATERIALS_HAS_FEATURE(thread_sanitizer)
 #define NUMSIM_MATERIALS_BUILD_SANITIZER " tsan"
+#elif NUMSIM_MATERIALS_HAS_FEATURE(memory_sanitizer)
+#define NUMSIM_MATERIALS_BUILD_SANITIZER " msan"
 #else
 #define NUMSIM_MATERIALS_BUILD_SANITIZER ""
 #endif
@@ -126,7 +134,13 @@ private:
 /// Bumped whenever the stamp, the registrar or the entry points change incompatibly. The static_assert on the
 /// stamp's layout below is the reminder; a change of the registrar's members or of an entry point's meaning
 /// has to be remembered.
-inline constexpr std::uint32_t abi_version = 1;
+inline constexpr std::uint32_t abi_version = 2;
+
+/// Bumped by hand whenever material_interface, material_base, the property classes (numsim-core's property and
+/// history_property included, when their version changes) or anything else a plugin and its host share changes in
+/// a way the layout table below cannot see: a new virtual function, another meaning of a member. It tells two
+/// commits of one library version apart, and still works when the version strings are "unknown".
+inline constexpr std::uint32_t interface_version = 1;
 
 inline constexpr char stamp_symbol[] = "numsim_materials_plugin_stamp";
 inline constexpr char register_symbol[] = "numsim_materials_plugin_register";
@@ -143,6 +157,8 @@ struct layout_entry {
 struct stamp {
   std::uint32_t struct_size;
   std::uint32_t abi_version;
+  std::uint32_t interface_version;
+  std::uint32_t reserved;       ///< zero
   char const *build;             ///< compiler, standard library, sanitizer, read checks
   char const *traits;            ///< name of the Traits type
   char const *versions;          ///< numsim-materials, numsim-core and tmech versions
@@ -152,9 +168,10 @@ struct stamp {
 
 // Changing the stamp needs a new abi_version; this fails on the platforms with 64-bit pointers, which all share this layout.
 static_assert(sizeof(void *) != 8 ||
-                  (sizeof(layout_entry) == 24 && sizeof(stamp) == 48 && offsetof(stamp, abi_version) == 4 &&
-                   offsetof(stamp, build) == 8 && offsetof(stamp, traits) == 16 && offsetof(stamp, versions) == 24 &&
-                   offsetof(stamp, layout) == 32 && offsetof(stamp, layout_count) == 40),
+                  (sizeof(layout_entry) == 24 && sizeof(stamp) == 56 && offsetof(stamp, abi_version) == 4 &&
+                   offsetof(stamp, interface_version) == 8 && offsetof(stamp, build) == 16 &&
+                   offsetof(stamp, traits) == 24 && offsetof(stamp, versions) == 32 &&
+                   offsetof(stamp, layout) == 40 && offsetof(stamp, layout_count) == 48),
               "the plugin stamp changed: bump plugin::abi_version and update this check");
 
 template <typename T> constexpr layout_entry entry_of(char const *name) noexcept {
@@ -163,7 +180,7 @@ template <typename T> constexpr layout_entry entry_of(char const *name) noexcept
 
 /// The types the host and a plugin pass across: tmech tensors (their alignment follows the SIMD width the
 /// translation unit was built for), the material interface, the properties, the handlers and the registry.
-template <typename Traits> auto const &layout_of() noexcept {
+template <typename Traits> constexpr auto layout_of() noexcept {
   using store = object_store<Traits>;
   using value_type = typename Traits::value_type;
   constexpr std::size_t dim{Traits::Dim};
@@ -171,7 +188,7 @@ template <typename Traits> auto const &layout_of() noexcept {
   using t2 = tmech::tensor<value_type, dim, 2>;
   using t3 = tmech::tensor<value_type, dim, 3>;
   using t4 = tmech::tensor<value_type, dim, 4>;
-  static constexpr std::array<layout_entry, 15> table{
+  return std::array<layout_entry, 15>{
       entry_of<value_type>("value_type"),
       entry_of<t1>("tensor rank 1"),
       entry_of<t2>("tensor rank 2"),
@@ -187,21 +204,34 @@ template <typename Traits> auto const &layout_of() noexcept {
       entry_of<typename store::factory_type>("factory"),
       entry_of<std::string>("std::string"),
       entry_of<std::function<void()>>("std::function")};
-  return table;
 }
 
-template <typename Traits> stamp make_stamp() noexcept {
-  auto const &table{layout_of<Traits>()};
-  return {static_cast<std::uint32_t>(sizeof(stamp)),
-          abi_version,
-          NUMSIM_MATERIALS_BUILD_COMPILER NUMSIM_MATERIALS_BUILD_STDLIB NUMSIM_MATERIALS_BUILD_SANITIZER
-              NUMSIM_MATERIALS_BUILD_VTABLES " checks=" NUMSIM_MATERIALS_STRINGIZE(NUMSIM_MATERIALS_DEBUG_CHECKS),
-          typeid(Traits).name(),
-          "numsim-materials " NUMSIM_MATERIALS_VERSION ", numsim-core " NUMSIM_MATERIALS_CORE_VERSION
-          ", tmech " NUMSIM_MATERIALS_TMECH_VERSION,
-          table.data(),
-          table.size()};
-}
+/// A stamp with the table it points to. Keep it in an object of your own (a plugin: a static local of its
+/// non-inline entry point): a static inside an inline function would be merged between binaries by some
+/// loaders (GCC's unique symbols), and a plugin built for another SIMD width would read the host's table.
+template <typename Traits> struct stamp_storage {
+  std::array<layout_entry, 15> table{layout_of<Traits>()};
+  stamp value{make_stamp_of(table)};
+
+  stamp_storage() = default;
+  stamp_storage(stamp_storage const &) = delete;
+  stamp_storage &operator=(stamp_storage const &) = delete;
+
+private:
+  static stamp make_stamp_of(std::array<layout_entry, 15> const &layout) noexcept {
+    return {static_cast<std::uint32_t>(sizeof(stamp)),
+            abi_version,
+            interface_version,
+            0,
+            NUMSIM_MATERIALS_BUILD_COMPILER NUMSIM_MATERIALS_BUILD_STDLIB NUMSIM_MATERIALS_BUILD_SANITIZER
+                NUMSIM_MATERIALS_BUILD_VTABLES " checks=" NUMSIM_MATERIALS_STRINGIZE(NUMSIM_MATERIALS_DEBUG_CHECKS),
+            typeid(Traits).name(),
+            "numsim-materials " NUMSIM_MATERIALS_VERSION ", numsim-core " NUMSIM_MATERIALS_CORE_VERSION
+            ", tmech " NUMSIM_MATERIALS_TMECH_VERSION,
+            layout.data(),
+            layout.size()};
+  }
+};
 
 /// What a plugin registers its materials with. The host owns it, runs the plugin's entry point against it,
 /// then checks the names and registers them in its own factory.

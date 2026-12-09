@@ -94,6 +94,7 @@ struct system_report {
 
 /// Virtual base for all materials: property registration, typed input wiring and material references;
 /// work happens in the callbacks bound to properties, there is no virtual update() to override.
+/// Plugins share this class with their host: bump plugin::interface_version (plugin/plugin_abi.h) when it changes.
 template <typename Traits>
 class material_interface {
 public:

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -157,7 +158,7 @@ TEST(PluginLoader, AnotherBuildIsRefusedAndBothBuildsAreNamed) {
   EXPECT_EQ(kind_of(run), error_kind::abi_mismatch);
   auto const text{message_of(run)};
   EXPECT_NE(text.find("gcc-1 libstdc++-abi1"), std::string::npos);
-  EXPECT_NE(text.find(nm::plugin::make_stamp<policy>().build), std::string::npos);
+  EXPECT_NE(text.find(nm::plugin::stamp_storage<policy>{}.value.build), std::string::npos);
 }
 
 TEST(PluginLoader, AnotherLayoutIsRefusedAndTheTypeIsNamed) {
@@ -176,8 +177,73 @@ TEST(PluginLoader, AnotherLibraryVersionIsRefusedAndBothAreNamed) {
   EXPECT_NE(text.find(std::string{"numsim-materials "} + NUMSIM_MATERIALS_VERSION), std::string::npos);
 }
 
+TEST(PluginLoader, AnotherInterfaceVersionIsRefused) {
+  auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_BAD_INTERFACE); }};
+  EXPECT_EQ(kind_of(run), error_kind::abi_mismatch);
+  EXPECT_NE(message_of(run).find("interface version"), std::string::npos);
+}
+
+TEST(PluginLoader, AnotherNumberOfLayoutEntriesIsRefused) {
+  auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_BAD_COUNT); }};
+  EXPECT_EQ(kind_of(run), error_kind::abi_mismatch);
+  EXPECT_NE(message_of(run).find("layout entries"), std::string::npos);
+}
+
+TEST(PluginLoader, ANullStampIsNotAPlugin) {
+  auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NULL_STAMP); }};
+  EXPECT_EQ(kind_of(run), error_kind::not_a_plugin);
+  EXPECT_NE(message_of(run).find("null"), std::string::npos);
+}
+
+TEST(PluginLoader, AMissingEntryPointNamesIt) {
+  auto const no_register{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NO_REGISTER); }};
+  EXPECT_EQ(kind_of(no_register), error_kind::not_a_plugin);
+  EXPECT_NE(message_of(no_register).find(nm::plugin::register_symbol), std::string::npos);
+  auto const no_probe{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NO_PROBE); }};
+  EXPECT_EQ(kind_of(no_probe), error_kind::not_a_plugin);
+  EXPECT_NE(message_of(no_probe).find(nm::plugin::probe_symbol), std::string::npos);
+}
+
+TEST(PluginLoader, AFileLoadedForOneTraitsPolicyIsNotLoadableForAnother) {
+  nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NEO_HOOKE);
+  auto const run{[] { nm::plugin::load_plugin<nm::material_policy_2d>(NUMSIM_TEST_PLUGIN_NEO_HOOKE); }};
+  EXPECT_EQ(kind_of(run), error_kind::abi_mismatch);
+  EXPECT_NE(message_of(run).find("already loaded"), std::string::npos);
+}
+
+TEST(PluginLoader, TwoThreadsLoadingOnePluginGetOneRegistration) {
+  auto const before{factory_type::instance().size()};
+  std::array<std::string, 2> path;
+  std::array<std::thread, 2> threads;
+  for (std::size_t i{0}; i < threads.size(); ++i)
+    threads[i] = std::thread{[&path, i] {
+      path[i] = nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_SAINT_VENANT_KIRCHHOFF).path().string();
+    }};
+  for (auto &t : threads)
+    t.join();
+  EXPECT_EQ(path[0], path[1]);
+  EXPECT_FALSE(path[0].empty());
+  EXPECT_LE(factory_type::instance().size(), before + 1);
+  EXPECT_TRUE(factory_type::instance().contains("plugin_saint_venant_kirchhoff"));
+}
+
+// Private type information: where a host compares it by address (libc++ with a hidden symbol) the probe refuses
+// the plugin; where the host does not (libstdc++ compares names) it works. It never loads and misbehaves.
+TEST(PluginLoader, APluginWithPrivateTypeInformationIsRefusedOrWorks) {
+  auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_HIDDEN); }};
+  try {
+    run();
+    EXPECT_TRUE(identical_bits(evaluate("plugin_hidden"), evaluate("neo_hooke")));
+  } catch (nm::plugin::error const &e) {
+    EXPECT_EQ(e.kind(), error_kind::abi_mismatch);
+    EXPECT_NE(std::string{e.what()}.find("do not share type information"), std::string::npos);
+    EXPECT_FALSE(factory_type::instance().contains("plugin_hidden"));
+  }
+}
+
 TEST(PluginLoader, TheStampNamesTheVersionsAndTheLayout) {
-  auto const s{nm::plugin::make_stamp<policy>()};
+  nm::plugin::stamp_storage<policy> const storage;
+  auto const &s{storage.value};
   EXPECT_NE(std::string{s.versions}.find(NUMSIM_MATERIALS_TMECH_VERSION), std::string::npos);
   EXPECT_NE(std::string{s.build}.find("checks="), std::string::npos);
   EXPECT_EQ(s.layout_count, nm::plugin::layout_of<policy>().size());

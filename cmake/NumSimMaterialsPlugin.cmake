@@ -7,7 +7,9 @@
 # can load. SOURCES holds hand-written translation units that use NUMSIM_MATERIALS_PLUGIN. HEADER with
 # MATERIALS generates that translation unit (HEADER is a file or an include path): each "name=ns::material" registers ns::material<TRAITS>, a class
 # template over the traits policy (default numsim::materials::material_policy_default), under "name".
-# Symbols are hidden, so the plugin shares nothing with the host but the entry points.
+# The plugin is built with default symbol visibility: the types a plugin and its host both use (properties,
+# materials, exceptions, std::any contents) must have one identity, and a hidden type's type information is a
+# separate object that libc++ compares by address.
 function(numsim_materials_add_plugin target)
   cmake_parse_arguments(ARG "" "HEADER;TRAITS" "SOURCES;MATERIALS;LINK;DEFINITIONS;OPTIONS" ${ARGN})
   set(_sources ${ARG_SOURCES})
@@ -50,7 +52,7 @@ function(numsim_materials_add_plugin target)
   target_compile_definitions(${target} PRIVATE ${ARG_DEFINITIONS})
   target_compile_options(${target} PRIVATE ${ARG_OPTIONS})
   set_target_properties(${target} PROPERTIES
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON
+    CXX_VISIBILITY_PRESET default
+    VISIBILITY_INLINES_HIDDEN OFF
     POSITION_INDEPENDENT_CODE ON)
 endfunction()

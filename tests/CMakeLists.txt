@@ -28,7 +28,7 @@ endfunction()
 option(NUMSIM_MATERIALS_BATCH_TESTS "Compile single-file tests several to a translation unit" ON)
 set(NUMSIM_MATERIALS_TEST_BATCH_SIZE 6 CACHE STRING "Test files per batch")
 # Tests that need their own flags or check what a lone translation unit includes.
-set(_numsim_standalone_tests test_material_conformance test_host_neutral_includes test_accumulated_tangents test_plugin_loader)
+set(_numsim_standalone_tests test_material_conformance test_host_neutral_includes test_accumulated_tangents test_plugin_loader test_plugin_probe)
 set(_numsim_batched_sources)
 set(_numsim_test_targets)
 
@@ -189,6 +189,18 @@ numsim_materials_test_plugin(plugin_bad_abi SOURCES plugins/plugin_bad_stamp.cpp
 numsim_materials_test_plugin(plugin_bad_build SOURCES plugins/plugin_bad_stamp.cpp DEFINITIONS NUMSIM_TEST_BAD_STAMP=2)
 numsim_materials_test_plugin(plugin_bad_layout SOURCES plugins/plugin_bad_stamp.cpp DEFINITIONS NUMSIM_TEST_BAD_STAMP=3)
 numsim_materials_test_plugin(plugin_bad_versions SOURCES plugins/plugin_bad_stamp.cpp DEFINITIONS NUMSIM_TEST_BAD_STAMP=4)
+numsim_materials_test_plugin(plugin_bad_count SOURCES plugins/plugin_bad_stamp.cpp DEFINITIONS NUMSIM_TEST_BAD_STAMP=5)
+numsim_materials_test_plugin(plugin_bad_interface SOURCES plugins/plugin_bad_stamp.cpp DEFINITIONS NUMSIM_TEST_BAD_STAMP=6)
+numsim_materials_test_plugin(plugin_no_register SOURCES plugins/plugin_stamp_only.cpp DEFINITIONS NUMSIM_TEST_STAMP_ONLY=1)
+numsim_materials_test_plugin(plugin_no_probe SOURCES plugins/plugin_stamp_only.cpp DEFINITIONS NUMSIM_TEST_STAMP_ONLY=2)
+numsim_materials_test_plugin(plugin_null_stamp SOURCES plugins/plugin_stamp_only.cpp DEFINITIONS NUMSIM_TEST_STAMP_ONLY=3)
+# Private type information: with hidden visibility, and under clang with unique vtables assumed (the flag the
+# library target adds is switched off for this source file).
+set(_numsim_hidden_options -fvisibility=hidden)
+numsim_materials_test_plugin(plugin_hidden SOURCES plugins/plugin_hidden.cpp OPTIONS ${_numsim_hidden_options})
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  set_source_files_properties(plugins/plugin_hidden.cpp PROPERTIES COMPILE_OPTIONS "-fassume-unique-vtables")
+endif()
 numsim_materials_test_plugin(plugin_throws_int SOURCES plugins/plugin_throws_int.cpp)
 numsim_materials_test_plugin(plugin_same_name SOURCES plugins/plugin_same_name.cpp)
 # A plugin built for wider SIMD than the host: tmech pads and aligns its tensors by it.
@@ -208,6 +220,14 @@ if(_numsim_wide_simd_flag)
   numsim_materials_test_plugin(plugin_wide_simd SOURCES plugins/plugin_wide_simd.cpp OPTIONS ${_numsim_wide_simd_flag})
 endif()
 add_numsim_test(test_plugin_loader test_plugin_loader.cpp)
+# not where the host exports its symbols (-rdynamic): plugins then bind to its type information
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NUMSIM_MATERIALS_HAVE_NO_UNIQUE_VTABLES AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "rdynamic")
+  set_source_files_properties(test_plugin_probe.cpp PROPERTIES COMPILE_OPTIONS "-fassume-unique-vtables")
+  numsim_add_test(test_plugin_probe SOURCES test_plugin_probe.cpp LINK numsim-materials::numsim-materials Threads::Threads NO_SANITIZERS)
+  numsim_materials_test_options(test_plugin_probe)
+  target_compile_definitions(test_plugin_probe PRIVATE ${_numsim_plugin_defs})
+  add_dependencies(test_plugin_probe ${_numsim_plugin_targets})
+endif()
 foreach(_suffix "" ${_numsim_plugin_variants})
   target_compile_definitions(test_plugin_loader${_suffix} PRIVATE ${_numsim_plugin_defs${_suffix}}
                              NUMSIM_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"

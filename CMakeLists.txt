@@ -154,18 +154,8 @@ configure_file(include/numsim-materials/version.h.in
 target_include_directories(${PROJECT_NAME} INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>)
 
-# Clang compares the vtable pointer for a dynamic_cast to a final class (the properties are): a plugin's
-# hidden vtable is another address than the host's and every cast of a plugin's object would fail.
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  include(CheckCXXCompilerFlag)
-  check_cxx_compiler_flag(-fno-assume-unique-vtables NUMSIM_MATERIALS_HAVE_NO_UNIQUE_VTABLES)
-  if(NUMSIM_MATERIALS_HAVE_NO_UNIQUE_VTABLES)
-    target_compile_options(${PROJECT_NAME} INTERFACE
-      $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-fno-assume-unique-vtables>)
-    target_compile_definitions(${PROJECT_NAME} INTERFACE
-      $<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:NUMSIM_MATERIALS_NO_UNIQUE_VTABLES=1>)
-  endif()
-endif()
+include(cmake/NumSimMaterialsCompiler.cmake)
+numsim_materials_apply_compiler_options(${PROJECT_NAME})
 
 target_link_libraries(${PROJECT_NAME} INTERFACE
   numsim-core::numsim-core tmech::tmech nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
@@ -241,7 +231,7 @@ install(
 )
 
 install(
-  FILES cmake/NumSimMaterialsPlugin.cmake
+  FILES cmake/NumSimMaterialsPlugin.cmake cmake/NumSimMaterialsCompiler.cmake
   DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/cmake
 )
 
