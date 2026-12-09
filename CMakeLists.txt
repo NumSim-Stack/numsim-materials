@@ -140,6 +140,21 @@ elseif(NUMSIM_MATERIALS_DEBUG_CHECKS)
 else()
   target_compile_definitions(${PROJECT_NAME} INTERFACE NUMSIM_MATERIALS_DEBUG_CHECKS=0)
 endif()
+# The versions the plugin stamp compares. numsim-core has no version header, so its number comes from here: the
+# version found, else a numeric tag ("v1.2.1"); a commit has no number and reads "unknown", which a number never
+# matches wrongly. tmech's version is read from its headers when the stamp is compiled.
+set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "${_nm_core_version}")
+if(NOT NUMSIM_MATERIALS_CORE_VERSION_TEXT AND NUMSIM_MATERIALS_NUMSIM_CORE_TAG MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)$")
+  set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "${CMAKE_MATCH_1}")
+endif()
+if(NOT NUMSIM_MATERIALS_CORE_VERSION_TEXT)
+  set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "unknown")
+endif()
+configure_file(include/numsim-materials/version.h.in
+               "${CMAKE_CURRENT_BINARY_DIR}/generated/numsim-materials/version.h" @ONLY)
+target_include_directories(${PROJECT_NAME} INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>)
+
 target_link_libraries(${PROJECT_NAME} INTERFACE
   numsim-core::numsim-core tmech::tmech nlohmann_json::nlohmann_json)
 set(NUMSIM_MATERIALS_EXPORTED_DEPS numsim-core tmech nlohmann_json)
@@ -181,6 +196,7 @@ if(NUMSIM_MATERIALS_INSTALL)
 install(
   DIRECTORY include/numsim-materials
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+  PATTERN "*.in" EXCLUDE
 )
 
 install(TARGETS ${PROJECT_NAME}
@@ -204,6 +220,11 @@ install(
   FILES "${CMAKE_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
         "${CMAKE_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
   DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/cmake
+)
+
+install(
+  FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/numsim-materials/version.h"
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/numsim-materials
 )
 
 install(

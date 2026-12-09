@@ -28,7 +28,7 @@ endfunction()
 option(NUMSIM_MATERIALS_BATCH_TESTS "Compile single-file tests several to a translation unit" ON)
 set(NUMSIM_MATERIALS_TEST_BATCH_SIZE 6 CACHE STRING "Test files per batch")
 # Tests that need their own flags or check what a lone translation unit includes.
-set(_numsim_standalone_tests test_material_conformance test_host_neutral_includes test_accumulated_tangents)
+set(_numsim_standalone_tests test_material_conformance test_host_neutral_includes test_accumulated_tangents test_plugin_stamp)
 set(_numsim_batched_sources)
 set(_numsim_test_targets)
 
@@ -154,6 +154,9 @@ add_numsim_test(test_material_point test_material_point.cpp)
 add_numsim_test(test_iteration_groups test_iteration_groups.cpp)
 add_numsim_test(test_residual_system test_residual_system.cpp)
 add_numsim_test(test_system_plasticity test_system_plasticity.cpp)
+# The plugin stamp and its check, in one process.
+add_numsim_test(test_plugin_stamp test_plugin_stamp.cpp)
+
 # Two sources: the counting operator new must not be batched with other tests.
 add_numsim_test(test_system_allocations test_system_allocations.cpp counting_new.cpp)
 
