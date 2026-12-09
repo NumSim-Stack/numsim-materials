@@ -140,14 +140,15 @@ elseif(NUMSIM_MATERIALS_DEBUG_CHECKS)
 else()
   target_compile_definitions(${PROJECT_NAME} INTERFACE NUMSIM_MATERIALS_DEBUG_CHECKS=0)
 endif()
-# The versions of this and the two header libraries whose types cross a plugin boundary, for the plugin stamp.
+# The versions the plugin stamp compares. numsim-core has no version header, so its number comes from here: the
+# version found, else a numeric tag ("v1.2.1"); a commit has no number and reads "unknown", which a number never
+# matches wrongly. tmech's version is read from its headers when the stamp is compiled.
 set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "${_nm_core_version}")
-if(NOT NUMSIM_MATERIALS_CORE_VERSION_TEXT)
-  set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "${NUMSIM_MATERIALS_NUMSIM_CORE_TAG}")
+if(NOT NUMSIM_MATERIALS_CORE_VERSION_TEXT AND NUMSIM_MATERIALS_NUMSIM_CORE_TAG MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)$")
+  set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "${CMAKE_MATCH_1}")
 endif()
-set(NUMSIM_MATERIALS_TMECH_VERSION_TEXT "${tmech_VERSION}")
-if(NOT NUMSIM_MATERIALS_TMECH_VERSION_TEXT)
-  set(NUMSIM_MATERIALS_TMECH_VERSION_TEXT "${NUMSIM_MATERIALS_TMECH_TAG}")
+if(NOT NUMSIM_MATERIALS_CORE_VERSION_TEXT)
+  set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "unknown")
 endif()
 configure_file(include/numsim-materials/version.h.in
                "${CMAKE_CURRENT_BINARY_DIR}/generated/numsim-materials/version.h" @ONLY)

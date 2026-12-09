@@ -19,7 +19,9 @@ inline constexpr char probe_symbol[] = "numsim_materials_plugin_probe";
 
 /// What a plugin hands over so the host can test that both share type information: the casts the engine relies
 /// on, exceptions caught by type, std::any and std::type_index. Address comparison of type information (libc++, a
-/// hidden symbol, a compiler that assumes unique vtables) fails these where a stamp cannot see it.
+/// hidden symbol, a compiler that assumes unique vtables) fails these where a stamp cannot see it. Where type
+/// information is compared by name (libstdc++, MSVC) a plugin that passed the stamp never fails them; they stay
+/// in as the gate for the other platforms and are exercised there by tampered probes (test_plugin_probe_checks).
 template <typename Traits> struct probe_data {
   using tensor2 = tmech::tensor<typename Traits::value_type, Traits::Dim, 2>;
 
@@ -55,9 +57,8 @@ template <typename Traits> property_traits probe_traits() { return property_trai
 template <typename Traits> bool casts_accept(property_base const *plain, property_base const *history,
                                              material_interface<Traits> const *material) {
   using tensor2 = typename probe_data<Traits>::tensor2;
-  return dynamic_cast<property<tensor2> const *>(plain) && dynamic_cast<history_property<tensor2> const *>(history) &&
-         dynamic_cast<constant_scalar<Traits> const *>(material) && property_value<tensor2>(plain) &&
-         property_value<tensor2>(history);
+  return property_value<tensor2>(plain) && dynamic_cast<history_property<tensor2> const *>(history) &&
+         dynamic_cast<constant_scalar<Traits> const *>(material);
 }
 
 } // namespace detail
@@ -82,6 +83,23 @@ template <typename Traits> void fill_probe(probe_data<Traits> &out) {
   out.tensor_type = std::type_index{typeid(tensor2)};
 }
 
+namespace detail {
+
+enum class thrown { as_expected, other, nothing };
+
+template <typename Expected> thrown throws(void (*fn)()) {
+  try {
+    fn();
+  } catch (Expected const &) {
+    return thrown::as_expected;
+  } catch (...) {
+    return thrown::other;
+  }
+  return thrown::nothing;
+}
+
+} // namespace detail
+
 /// Host side: empty if the plugin's objects behave here as they do there, else which check failed.
 template <typename Traits> std::string check_probe(probe_data<Traits> const &p) {
   using tensor2 = typename probe_data<Traits>::tensor2;
@@ -96,18 +114,10 @@ template <typename Traits> std::string check_probe(probe_data<Traits> const &p) 
   if (!dynamic_cast<constant_scalar<Traits> *>(p.material))
     return "a material made by the plugin cannot be cast to its class here (dynamic_cast)";
 
-  try {
-    p.throw_cutback();
-  } catch (cutback_error const &) {
-  } catch (...) {
+  if (detail::throws<cutback_error>(p.throw_cutback) != detail::thrown::as_expected)
     return "an exception of the plugin is not caught by its class here (cutback_error)";
-  }
-  try {
-    p.throw_fatal();
-  } catch (fatal_error const &) {
-  } catch (...) {
+  if (detail::throws<fatal_error>(p.throw_fatal) != detail::thrown::as_expected)
     return "an exception of the plugin is not caught by its class here (fatal_error)";
-  }
 
   if (!std::any_cast<value_type>(&p.scalar) || !std::any_cast<std::string>(&p.text) || !std::any_cast<tensor2>(&p.tensor))
     return "a std::any made by the plugin cannot be read here (any_cast)";

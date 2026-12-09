@@ -92,6 +92,18 @@ template <typename Fn> std::string message_of(Fn &&fn) {
   return {};
 }
 
+/// Creates a model of `type` whose one required parameter is `parameter`; false with the reason if that fails.
+std::string creation_failure(std::string const &type, std::string const &parameter) {
+  ctx_type ctx;
+  try {
+    nm::create_from_json(ctx, nlohmann::json{{"name", "m"}, {"type", type}, {parameter, 2.0}});
+    ctx.finalize();
+  } catch (std::exception const &e) {
+    return e.what();
+  }
+  return {};
+}
+
 TEST(PluginLoader, MaterialFromAPluginMatchesTheBuiltInOneBitForBit) {
   auto const plugin{nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_NEO_HOOKE)};
   EXPECT_EQ(plugin.materials(), std::vector<std::string>{"plugin_neo_hooke"});
@@ -107,6 +119,22 @@ TEST(PluginLoader, TwoPluginsAreIndependent) {
   EXPECT_TRUE(identical_bits(evaluate("plugin_neo_hooke"), evaluate("neo_hooke")));
   EXPECT_TRUE(identical_bits(evaluate("plugin_saint_venant_kirchhoff"), evaluate("saint_venant_kirchhoff")));
   EXPECT_FALSE(identical_bits(evaluate("plugin_neo_hooke"), evaluate("plugin_saint_venant_kirchhoff")));
+}
+
+// Each plugin defines demo::law, with another required parameter. Their copies of the class must stay apart in
+// both load orders, or the second plugin's material asks for the first one's parameter.
+TEST(PluginLoader, TwoPluginsWithTheSameClassNameKeepTheirOwnCopyAThenB) {
+  nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_ODR_A);
+  nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_ODR_B);
+  EXPECT_EQ(creation_failure("demo_a", "value"), "");
+  EXPECT_EQ(creation_failure("demo_b", "alpha"), "");
+}
+
+TEST(PluginLoader, TwoPluginsWithTheSameClassNameKeepTheirOwnCopyBThenA) {
+  nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_ODR_B);
+  nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_ODR_A);
+  EXPECT_EQ(creation_failure("demo_a", "value"), "");
+  EXPECT_EQ(creation_failure("demo_b", "alpha"), "");
 }
 
 TEST(PluginLoader, LoadingThePluginAgainChangesNothing) {
@@ -274,6 +302,7 @@ TEST(PluginLoader, ABuiltInNameIsNotOverwrittenAndNothingOfThePluginIsRegistered
   auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_CONFLICT); }};
   EXPECT_EQ(kind_of(run), error_kind::name_conflict);
   EXPECT_NE(message_of(run).find("'neo_hooke'"), std::string::npos);
+  EXPECT_NE(message_of(run).find("built in"), std::string::npos);
   EXPECT_EQ(factory_type::instance().size(), before);
   EXPECT_FALSE(factory_type::instance().contains("plugin_conflict_fresh"));
 }
@@ -283,6 +312,8 @@ TEST(PluginLoader, ANameOfAnotherPluginIsAConflict) {
   auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_SAME_NAME); }};
   EXPECT_EQ(kind_of(run), error_kind::name_conflict);
   EXPECT_NE(message_of(run).find("'plugin_neo_hooke'"), std::string::npos);
+  EXPECT_NE(message_of(run).find("by the plugin"), std::string::npos); // and not "built in"
+  EXPECT_NE(message_of(run).find("libplugin_neo_hooke"), std::string::npos);
   EXPECT_TRUE(identical_bits(evaluate("plugin_neo_hooke"), evaluate("neo_hooke"))); // the first one still serves
 }
 
@@ -321,6 +352,7 @@ TEST(PluginLoader, AnOffersNameAlreadyInTheFactoryIsReportedByTheRegistrar) {
 TEST(PluginLoader, ANameRegisteredTwiceByOnePluginIsAConflict) {
   auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_TWICE); }};
   EXPECT_EQ(kind_of(run), error_kind::name_conflict);
+  EXPECT_NE(message_of(run).find("offers it twice"), std::string::npos);
   EXPECT_FALSE(factory_type::instance().contains("plugin_twice"));
 }
 
@@ -334,6 +366,53 @@ TEST(PluginLoader, AnExceptionThatIsNoStdExceptionBecomesAnError) {
   auto const run{[] { nm::plugin::load_plugin(NUMSIM_TEST_PLUGIN_THROWS_INT); }};
   EXPECT_EQ(kind_of(run), error_kind::registration_failed);
   EXPECT_NE(message_of(run).find("unknown exception"), std::string::npos);
+}
+
+fs::path copy_of(char const *plugin, std::string const &name) {
+  auto const copy{fs::path{NUMSIM_TEST_TEMP_DIR} / (name + NUMSIM_TEST_VARIANT + fs::path{plugin}.extension().string())};
+  std::error_code ec;
+  fs::remove(copy, ec);
+  fs::copy_file(plugin, copy, ec);
+  EXPECT_FALSE(ec) << ec.message();
+  return copy;
+}
+
+// A mapped file is never unloaded and the system returns the mapped image for its path.
+TEST(PluginLoader, AFileRebuiltInPlaceAfterItWasLoadedIsRefusedNotServedFromTheOldImage) {
+  auto const file{copy_of(NUMSIM_TEST_PLUGIN_NEO_HOOKE, "plugin_loader_rebuilt")};
+  EXPECT_EQ(nm::plugin::load_plugin(file).materials(), std::vector<std::string>{"plugin_neo_hooke"});
+  fs::remove(file);
+  fs::copy_file(NUMSIM_TEST_PLUGIN_SAINT_VENANT_KIRCHHOFF, file);
+  auto const run{[&] { nm::plugin::load_plugin(file); }};
+  EXPECT_EQ(kind_of(run), error_kind::load_failed);
+  EXPECT_NE(message_of(run).find("changed after"), std::string::npos);
+  EXPECT_FALSE(factory_type::instance().contains("plugin_saint_venant_kirchhoff"));
+  fs::remove(file);
+}
+
+TEST(PluginLoader, AFileRefusedAndThenRebuiltInPlaceIsRefusedAsChangedToo) {
+  auto const file{copy_of(NUMSIM_TEST_PLUGIN_NOT_A_PLUGIN, "plugin_loader_refused")};
+  EXPECT_EQ(kind_of([&] { nm::plugin::load_plugin(file); }), error_kind::not_a_plugin);
+  EXPECT_EQ(kind_of([&] { nm::plugin::load_plugin(file); }), error_kind::not_a_plugin); // unchanged: same answer
+  fs::remove(file);
+  fs::copy_file(NUMSIM_TEST_PLUGIN_SAINT_VENANT_KIRCHHOFF, file);
+  auto const run{[&] { nm::plugin::load_plugin(file); }};
+  EXPECT_EQ(kind_of(run), error_kind::load_failed);
+  EXPECT_NE(message_of(run).find("changed after"), std::string::npos);
+  fs::remove(file);
+}
+
+TEST(PluginLoader, AnExceptionThatIsNoPluginErrorBecomesALoadFailure) {
+  auto const wrapped{[] { nm::plugin::detail::as_plugin_error("some/x.so", []() -> int { throw std::runtime_error{"boom"}; }); }};
+  EXPECT_EQ(kind_of(wrapped), error_kind::load_failed);
+  EXPECT_NE(message_of(wrapped).find("boom"), std::string::npos);
+  EXPECT_NE(message_of(wrapped).find("x.so"), std::string::npos);
+  auto const own{[] {
+    nm::plugin::detail::as_plugin_error("x.so", []() -> int {
+      throw nm::plugin::error{error_kind::name_conflict, "x.so", "kept"};
+    });
+  }};
+  EXPECT_EQ(kind_of(own), error_kind::name_conflict); // a plugin::error passes unchanged
 }
 
 TEST(PluginLoader, AMaterialNeedsAName) {

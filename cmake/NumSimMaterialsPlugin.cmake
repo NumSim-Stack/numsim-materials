@@ -1,3 +1,22 @@
+# GCC makes the static locals of inline functions "unique" symbols, which the dynamic loader merges across every
+# library of the process whatever RTLD_LOCAL says. Two plugins that define one class name would share them.
+include(CheckCXXCompilerFlag)
+include(CheckCXXSymbolExists)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  check_cxx_compiler_flag(-fno-gnu-unique NUMSIM_MATERIALS_HAVE_NO_GNU_UNIQUE)
+endif()
+# A host that exports its symbols (-rdynamic) would otherwise override same-named functions, vtables and statics
+# of a plugin with its own: an ELF plugin binds to its own definitions. libstdc++ compares type information by
+# name, so it needs no shared one; libc++ compares addresses and needs the host's (not on Mach-O and Windows,
+# where binding works differently).
+set(NUMSIM_MATERIALS_PLUGIN_BIND_LOCALLY OFF)
+if(UNIX AND NOT APPLE AND NOT CYGWIN)
+  check_cxx_symbol_exists(_LIBCPP_VERSION version NUMSIM_MATERIALS_USES_LIBCXX)
+  if(NOT NUMSIM_MATERIALS_USES_LIBCXX)
+    set(NUMSIM_MATERIALS_PLUGIN_BIND_LOCALLY ON)
+  endif()
+endif()
+
 # numsim_materials_add_plugin(<target>
 #     [SOURCES <files...>]
 #     [HEADER <file> MATERIALS <name=Template...> [TRAITS <type>]]
@@ -9,7 +28,9 @@
 # template over the traits policy (default numsim::materials::material_policy_default), under "name".
 # The plugin is built with default symbol visibility: the types a plugin and its host both use (properties,
 # materials, exceptions, std::any contents) must have one identity, and a hidden type's type information is a
-# separate object that libc++ compares by address.
+# separate object that libc++ compares by address. On GCC it gets -fno-gnu-unique, and on ELF with libstdc++
+# -Bsymbolic: a plugin's own classes then stay its own, whichever other plugin or exporting host defines the same
+# name. Where those are unavailable a plugin's classes need process-unique names (docs/plugins.md).
 function(numsim_materials_add_plugin target)
   cmake_parse_arguments(ARG "" "HEADER;TRAITS" "SOURCES;MATERIALS;LINK;DEFINITIONS;OPTIONS" ${ARGN})
   set(_sources ${ARG_SOURCES})
@@ -51,8 +72,24 @@ function(numsim_materials_add_plugin target)
   target_link_libraries(${target} PRIVATE numsim-materials::numsim-materials ${ARG_LINK})
   target_compile_definitions(${target} PRIVATE ${ARG_DEFINITIONS})
   target_compile_options(${target} PRIVATE ${ARG_OPTIONS})
+  if(NUMSIM_MATERIALS_PLUGIN_BIND_LOCALLY)
+    target_link_options(${target} PRIVATE LINKER:-Bsymbolic)
+  endif()
+  if(NUMSIM_MATERIALS_HAVE_NO_GNU_UNIQUE)
+    target_compile_options(${target} PRIVATE -fno-gnu-unique)
+  endif()
   set_target_properties(${target} PROPERTIES
     CXX_VISIBILITY_PRESET default
     VISIBILITY_INLINES_HIDDEN OFF
     POSITION_INDEPENDENT_CODE ON)
+endfunction()
+
+# numsim_materials_enable_plugins(<target>)
+#
+# Prepares an executable that loads plugins: it exports its symbols on ELF and Mach-O (-rdynamic), which libc++
+# needs to compare type information by address. A no-op on Windows.
+function(numsim_materials_enable_plugins target)
+  if(NOT WIN32)
+    set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON)
+  endif()
 endfunction()

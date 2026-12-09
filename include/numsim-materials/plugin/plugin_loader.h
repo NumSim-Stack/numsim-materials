@@ -1,18 +1,21 @@
 #ifndef NUMSIM_MATERIALS_PLUGIN_PLUGIN_LOADER_H
 #define NUMSIM_MATERIALS_PLUGIN_PLUGIN_LOADER_H
 
-#include <cstring>
-#include <system_error>
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "numsim-materials/core/traits.h"
 #include "numsim-materials/plugin/dynamic_library.h"
 #include "numsim-materials/plugin/plugin_abi.h"
 #include "numsim-materials/plugin/plugin_probe.h"
+#include "numsim-materials/plugin/registrar.h"
+#include "numsim-materials/plugin/stamp_check.h"
 
 namespace numsim::materials::plugin {
 
@@ -46,11 +49,32 @@ private:
 
 namespace detail {
 
-/// The plugins loaded by this binary. Every binary (executable or shared library) that instantiates the
-/// loader has its own list.
+/// A file this binary mapped: what it looked like then.
+struct mapped_file {
+  std::filesystem::path path;
+  std::uintmax_t size;
+  std::filesystem::file_time_type modified;
+
+  static mapped_file of(std::filesystem::path const &file) {
+    std::error_code size_ec, time_ec;
+    auto const size{std::filesystem::file_size(file, size_ec)};
+    auto const modified{std::filesystem::last_write_time(file, time_ec)};
+    return {file, size_ec ? 0 : size, time_ec ? std::filesystem::file_time_type{} : modified};
+  }
+  /// The file at the path is not the one that was mapped.
+  bool changed() const {
+    auto const now{of(path)};
+    return now.size != size || now.modified != modified;
+  }
+};
+
+/// The plugins loaded by this binary, and every file it mapped, loaded or refused. Every binary (executable or
+/// shared library) that instantiates the loader may share these lists with the others, as the platform's loader
+/// merges the statics of inline functions or not: load every plugin from one binary.
 struct loaded_registry {
   std::mutex mutex;
   std::vector<loaded_plugin> plugins;
+  std::vector<mapped_file> mapped;
 
   static loaded_registry &instance() {
     static loaded_registry registry;
@@ -72,60 +96,28 @@ template <typename T> T *entry_point(dynamic_library const &lib, char const *nam
   return reinterpret_cast<T *>(lib.symbol(name));
 }
 
-inline char const *text_of(char const *s) noexcept { return s ? s : "?"; }
-
-/// The entries of the two layout tables that differ, as text; empty if the tables agree.
-inline std::string layout_difference(stamp const &theirs, stamp const &ours) {
-  if (theirs.layout_count != ours.layout_count || !theirs.layout)
-    return "the plugin lists " + std::to_string(theirs.layout_count) + " layout entries, this program " +
-           std::to_string(ours.layout_count);
-  std::string out;
-  for (std::uint64_t i{0}; i < ours.layout_count; ++i) {
-    auto const &a{theirs.layout[i]};
-    auto const &b{ours.layout[i]};
-    if (std::strcmp(text_of(a.name), b.name) != 0)
-      out += "entry " + std::to_string(i) + " is '" + text_of(a.name) + "' in the plugin, '" + b.name + "' here; ";
-    else if (a.size != b.size || a.align != b.align)
-      out += std::string{b.name} + " is " + std::to_string(a.size) + " bytes aligned to " + std::to_string(a.align) +
-             " in the plugin, " + std::to_string(b.size) + " bytes aligned to " + std::to_string(b.align) + " here; ";
+/// Runs `fn`; whatever it throws that is no plugin::error becomes a load_failed one.
+template <typename Fn> auto as_plugin_error(std::filesystem::path const &file, Fn &&fn) {
+  try {
+    return fn();
+  } catch (error const &) {
+    throw;
+  } catch (std::exception const &e) {
+    throw error{error_kind::load_failed, display(file), std::string{"failed: "} + e.what()};
   }
-  if (!out.empty())
-    out.resize(out.size() - 2);
-  return out;
 }
 
-/// Throws abi_mismatch unless the plugin was built exactly like the host. The version comes first: nothing else
-/// of a stamp of another version can be read.
-inline void check_stamp(stamp const *theirs, stamp const &ours, std::string const &path) {
-  auto const mismatch = [&](std::string const &what) { return error{error_kind::abi_mismatch, path, what}; };
-  if (!theirs)
-    throw error{error_kind::not_a_plugin, path, "its stamp function returned null"};
-  std::uint32_t their_version{};
-  std::memcpy(&their_version, reinterpret_cast<char const *>(theirs) + sizeof(std::uint32_t), sizeof their_version);
-  if (their_version != ours.abi_version)
-    throw mismatch("built for plugin ABI version " + std::to_string(their_version) + ", this program loads version " +
-                   std::to_string(ours.abi_version));
-  if (theirs->struct_size != ours.struct_size)
-    throw mismatch("its stamp has another size");
-  if (theirs->interface_version != ours.interface_version)
-    throw mismatch("built for plugin interface version " + std::to_string(theirs->interface_version) +
-                   ", this program has version " + std::to_string(ours.interface_version) +
-                   " (the material interface or the property classes differ)");
-  if (std::strcmp(text_of(theirs->build), ours.build) != 0)
-    throw mismatch(std::string{"built with '"} + text_of(theirs->build) + "', this program with '" + ours.build + "'");
-  if (std::strcmp(text_of(theirs->versions), ours.versions) != 0)
-    throw mismatch(std::string{"built against ("} + text_of(theirs->versions) + "), this program against (" +
-                   ours.versions + ")");
-  if (std::strcmp(text_of(theirs->traits), ours.traits) != 0)
-    throw mismatch(std::string{"built for the traits policy '"} + text_of(theirs->traits) +
-                   "', this program uses '" + ours.traits + "'");
-  if (auto const difference{layout_difference(*theirs, ours)}; !difference.empty())
-    throw mismatch("a type that crosses the boundary has another layout: " + difference);
+/// Where a taken name comes from, for the message.
+template <typename Factory> std::string owner_of(std::string const &name, loaded_registry const &registry,
+                                                  Factory const &factory) {
+  if (!factory.contains(name))
+    return "the plugin offers it twice";
+  for (auto const &known : registry.plugins)
+    for (auto const &m : known.materials())
+      if (m == name)
+        return "registered by the plugin '" + display(known.path()) + "'";
+  return "registered in the program (built in)";
 }
-
-} // namespace detail
-
-namespace detail {
 
 template <typename Traits> loaded_plugin load_plugin_impl(std::filesystem::path const &file) {
   using factory_type = typename object_store<Traits>::factory_type;
@@ -143,6 +135,14 @@ template <typename Traits> loaded_plugin load_plugin_impl(std::filesystem::path 
   stamp_storage<Traits> const ours_storage;
   stamp const &ours{ours_storage.value};
 
+  // A mapped file is never unloaded, and the system hands out the mapped image for a path it knows: a file
+  // rebuilt in place would silently run its old code.
+  for (auto const &m : registry.mapped)
+    if (m.path == canonical && m.changed())
+      throw error{error_kind::load_failed, text,
+                  "the file changed after this program mapped it, and a mapped library is never unloaded: restart "
+                  "the program, or load the new build from another path"};
+
   for (auto const &known : registry.plugins)
     if (std::error_code same_ec; std::filesystem::equivalent(known.m_state->path, canonical, same_ec)) {
       if (known.m_state->traits != ours.traits)
@@ -151,6 +151,8 @@ template <typename Traits> loaded_plugin load_plugin_impl(std::filesystem::path 
       return known;
     }
 
+  registry.mapped.reserve(registry.mapped.size() + 1);
+  auto const before{mapped_file::of(canonical)};
   auto library{[&] {
     try {
       return dynamic_library::open(canonical);
@@ -158,6 +160,9 @@ template <typename Traits> loaded_plugin load_plugin_impl(std::filesystem::path 
       throw error{error_kind::load_failed, text, e.what()};
     }
   }()};
+
+  if (std::none_of(registry.mapped.begin(), registry.mapped.end(), [&](auto const &m) { return m.path == canonical; }))
+    registry.mapped.push_back(before);
 
   using stamp_fn = stamp const *() noexcept;
   using probe_fn = int(void *) noexcept;
@@ -191,7 +196,7 @@ template <typename Traits> loaded_plugin load_plugin_impl(std::filesystem::path 
   auto &factory{factory_type::instance()};
   if (auto const taken{offered.conflict(factory)}; !taken.empty())
     throw error{error_kind::name_conflict, text,
-                "material '" + taken + "' is already registered (built in, or by another plugin)"};
+                "material '" + taken + "' is already registered: " + owner_of(taken, registry, factory)};
 
   // Everything that can fail but the registration itself comes first; the list has room for the record.
   registry.plugins.reserve(registry.plugins.size() + 1);
@@ -219,20 +224,16 @@ template <typename Traits> loaded_plugin load_plugin_impl(std::filesystem::path 
 /// unchanged. A file that is loaded already (the same file under another path or a hard link) returns the first
 /// record and registers nothing; a copy of the file is another file and its names conflict.
 ///
-/// The system runs the static initialisers of the library when it maps it, before the stamp can be checked.
+/// The system runs the static initialisers of the library when it maps it, before the stamp can be checked. A
+/// file that was mapped and has changed on disk since is refused: nothing is unloaded, so a rebuilt plugin needs
+/// a new path or a new process.
 ///
 /// Not thread-safe against the factory: load every plugin before several threads use the factory. Not for use
-/// from a static initialiser.
+/// from a static initialiser, nor from a plugin's registration code (the loader holds its lock there: deadlock).
 ///
 /// Throws plugin::error, for every failure.
 template <typename Traits> loaded_plugin load_plugin(std::filesystem::path const &file) {
-  try {
-    return detail::load_plugin_impl<Traits>(file);
-  } catch (error const &) {
-    throw;
-  } catch (std::exception const &e) {
-    throw error{error_kind::load_failed, detail::display(file), std::string{"failed: "} + e.what()};
-  }
+  return detail::as_plugin_error(file, [&] { return detail::load_plugin_impl<Traits>(file); });
 }
 
 } // namespace numsim::materials::plugin

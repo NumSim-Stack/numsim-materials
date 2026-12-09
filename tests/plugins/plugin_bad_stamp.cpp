@@ -26,7 +26,7 @@ nm::plugin::stamp bad_stamp() {
   s.build = "gcc-1 libstdc++-abi1";
 #elif NUMSIM_TEST_BAD_STAMP == 3
   static auto table{[&] {
-    std::array<nm::plugin::layout_entry, 15> t{};
+    std::array<nm::plugin::layout_entry, nm::plugin::layout_entry_count> t{};
     std::copy_n(s.layout, t.size(), t.begin());
     t[12].size += 8; // the factory
     return t;
