@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "numsim-materials/core/errors.h"
 #include "numsim-materials/core/history_property.h"
 #include "numsim-materials/core/object_store.h"
 #include "numsim-materials/plugin/plugin_probe.h"
@@ -106,10 +107,19 @@
 #define NUMSIM_MATERIALS_BUILD_SANITIZER ""
 #endif
 
+// Clang casts to a final class by comparing vtable addresses: it must not assume them unique (see docs/plugins.md).
+#if defined(NUMSIM_MATERIALS_NO_UNIQUE_VTABLES)
+#define NUMSIM_MATERIALS_BUILD_VTABLES ""
+#elif defined(__clang__)
+#define NUMSIM_MATERIALS_BUILD_VTABLES " unique-vtables-assumed"
+#else
+#define NUMSIM_MATERIALS_BUILD_VTABLES ""
+#endif
+
 namespace numsim::materials::plugin {
 
 /// Raised whenever a plugin cannot be loaded; the class derived from it says which step failed.
-class error : public std::runtime_error {
+class NUMSIM_MATERIALS_EXCEPTION_API error : public std::runtime_error {
 public:
   error(std::string path, std::string const &message)
       : std::runtime_error{"plugin '" + path + "': " + message}, m_path{std::move(path)} {}
@@ -120,37 +130,37 @@ private:
 };
 
 /// No such file.
-class file_not_found_error : public error {
+class NUMSIM_MATERIALS_EXCEPTION_API file_not_found_error : public error {
 public:
   using error::error;
 };
 
 /// The operating system refused to load it, or the file changed after it was mapped.
-class load_error : public error {
+class NUMSIM_MATERIALS_EXCEPTION_API load_error : public error {
 public:
   using error::error;
 };
 
 /// It loaded, but exports no plugin entry point.
-class not_a_plugin_error : public error {
+class NUMSIM_MATERIALS_EXCEPTION_API not_a_plugin_error : public error {
 public:
   using error::error;
 };
 
 /// Built for another library version, compiler, runtime, layout or traits policy, or the probe failed.
-class abi_mismatch_error : public error {
+class NUMSIM_MATERIALS_EXCEPTION_API abi_mismatch_error : public error {
 public:
   using error::error;
 };
 
 /// A material name is already registered.
-class name_conflict_error : public error {
+class NUMSIM_MATERIALS_EXCEPTION_API name_conflict_error : public error {
 public:
   using error::error;
 };
 
 /// The plugin's own registration code threw, or adding its materials failed.
-class registration_error : public error {
+class NUMSIM_MATERIALS_EXCEPTION_API registration_error : public error {
 public:
   using error::error;
 };
@@ -252,7 +262,7 @@ private:
             interface_version,
             0,
             NUMSIM_MATERIALS_BUILD_COMPILER NUMSIM_MATERIALS_BUILD_STDLIB NUMSIM_MATERIALS_BUILD_SANITIZER
-                " checks=" NUMSIM_MATERIALS_STRINGIZE(NUMSIM_MATERIALS_DEBUG_CHECKS),
+                NUMSIM_MATERIALS_BUILD_VTABLES " checks=" NUMSIM_MATERIALS_STRINGIZE(NUMSIM_MATERIALS_DEBUG_CHECKS),
             typeid(Traits).name(),
             "numsim-materials " NUMSIM_MATERIALS_VERSION ", numsim-core " NUMSIM_MATERIALS_CORE_VERSION
             ", tmech " NUMSIM_MATERIALS_TMECH_VERSION,
