@@ -31,12 +31,12 @@ inline std::string layout_difference(stamp const &theirs, stamp const &ours) {
   return out;
 }
 
-/// Throws abi_mismatch unless the plugin was built exactly like the host. The version comes first: nothing else
+/// Throws abi_mismatch_error unless the plugin was built exactly like the host. The version comes first: nothing else
 /// of a stamp of another version can be read.
 inline void check_stamp(stamp const *theirs, stamp const &ours, std::string const &path) {
-  auto const mismatch = [&](std::string const &what) { return error{error_kind::abi_mismatch, path, what}; };
+  auto const mismatch = [&](std::string const &what) { return abi_mismatch_error{path, what}; };
   if (!theirs)
-    throw error{error_kind::not_a_plugin, path, "its stamp function returned null"};
+    throw not_a_plugin_error{path, "its stamp function returned null"};
   std::uint32_t their_version{};
   std::memcpy(&their_version, reinterpret_cast<char const *>(theirs) + sizeof(std::uint32_t), sizeof their_version);
   if (their_version != ours.abi_version)

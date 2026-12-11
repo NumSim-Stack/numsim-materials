@@ -106,36 +106,60 @@
 
 namespace numsim::materials::plugin {
 
-/// Raised whenever a plugin cannot be loaded; kind() says which step failed.
-enum class error_kind {
-  file_not_found,      ///< no such file
-  load_failed,         ///< the operating system refused to load it
-  not_a_plugin,        ///< it loaded, but exports no plugin entry point
-  abi_mismatch,        ///< built for another library version, compiler, runtime, layout or traits policy
-  name_conflict,       ///< a material name is already registered
-  registration_failed  ///< the plugin's own registration code threw, or adding its materials failed
-};
-
+/// Raised whenever a plugin cannot be loaded; the class derived from it says which step failed.
 class error : public std::runtime_error {
 public:
-  error(error_kind kind, std::string path, std::string const &message)
-      : std::runtime_error{"plugin '" + path + "': " + message}, m_kind{kind}, m_path{std::move(path)} {}
-  error_kind kind() const noexcept { return m_kind; }
+  error(std::string path, std::string const &message)
+      : std::runtime_error{"plugin '" + path + "': " + message}, m_path{std::move(path)} {}
   std::string const &path() const noexcept { return m_path; }
 
 private:
-  error_kind m_kind;
   std::string m_path;
+};
+
+/// No such file.
+class file_not_found_error : public error {
+public:
+  using error::error;
+};
+
+/// The operating system refused to load it, or the file changed after it was mapped.
+class load_error : public error {
+public:
+  using error::error;
+};
+
+/// It loaded, but exports no plugin entry point.
+class not_a_plugin_error : public error {
+public:
+  using error::error;
+};
+
+/// Built for another library version, compiler, runtime, layout or traits policy, or the probe failed.
+class abi_mismatch_error : public error {
+public:
+  using error::error;
+};
+
+/// A material name is already registered.
+class name_conflict_error : public error {
+public:
+  using error::error;
+};
+
+/// The plugin's own registration code threw, or adding its materials failed.
+class registration_error : public error {
+public:
+  using error::error;
 };
 
 /// Bumped whenever the stamp or the entry points change incompatibly. The static_assert on the stamp's layout
 /// below is the reminder; a change of an entry point's meaning has to be remembered.
 inline constexpr std::uint32_t abi_version = 1;
 
-/// Bumped by hand whenever material_interface, material_base, the property classes (numsim-core's property and
-/// history_property included, when their version changes) or anything else a plugin and its host share changes in
-/// a way the layout table below cannot see: a new virtual function, another meaning of a member. It tells two
-/// commits of one library version apart, and still works when the version strings are "unknown".
+/// Bumped by hand whenever anything a plugin and its host share (material_interface, material_base, the property
+/// classes) changes in a way the layout table cannot see, such as a new virtual function; it tells two commits of
+/// one library version apart.
 inline constexpr std::uint32_t interface_version = 1;
 
 inline constexpr char stamp_symbol[] = "numsim_materials_plugin_stamp";

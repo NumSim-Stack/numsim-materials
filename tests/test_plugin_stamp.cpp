@@ -11,7 +11,6 @@ namespace {
 
 namespace nm = numsim::materials;
 using policy = nm::material_policy_default;
-using nm::plugin::error_kind;
 
 /// A copy of the host's stamp with a table of its own, to change.
 struct their_stamp {
@@ -27,7 +26,7 @@ struct their_stamp {
 
 struct stamp_check_result {
   bool refused{false};
-  error_kind kind{};
+  bool mismatch{false}; ///< refused with abi_mismatch_error
   std::string message;
 };
 
@@ -35,7 +34,7 @@ stamp_check_result check(nm::plugin::stamp const *theirs, nm::plugin::stamp cons
   try {
     nm::plugin::detail::check_stamp(theirs, ours, "plugin.so");
   } catch (nm::plugin::error const &e) {
-    return {true, e.kind(), e.what()};
+    return {true, dynamic_cast<nm::plugin::abi_mismatch_error const *>(&e) != nullptr, e.what()};
   }
   return {};
 }
@@ -49,7 +48,7 @@ protected:
   void expect_refused(std::string const &needle) {
     auto const r{check(&theirs.value, ours)};
     ASSERT_TRUE(r.refused);
-    EXPECT_EQ(r.kind, error_kind::abi_mismatch);
+    EXPECT_TRUE(r.mismatch);
     EXPECT_NE(r.message.find(needle), std::string::npos) << r.message;
   }
 };
@@ -57,9 +56,7 @@ protected:
 TEST_F(PluginStamp, AnIdenticalStampIsAccepted) { EXPECT_FALSE(check(&theirs.value, ours).refused); }
 
 TEST_F(PluginStamp, ANullStampIsNotAPlugin) {
-  auto const r{check(nullptr, ours)};
-  ASSERT_TRUE(r.refused);
-  EXPECT_EQ(r.kind, error_kind::not_a_plugin);
+  EXPECT_THROW(nm::plugin::detail::check_stamp(nullptr, ours, "plugin.so"), nm::plugin::not_a_plugin_error);
 }
 
 TEST_F(PluginStamp, AnotherAbiVersionIsReportedBeforeAnythingElse) {
@@ -91,7 +88,7 @@ TEST_F(PluginStamp, AStaticRuntimeIsRefusedEvenWhenBothSidesHaveIt) {
   theirs.value.build = mine.build;
   auto const r{check(&theirs.value, mine)};
   ASSERT_TRUE(r.refused);
-  EXPECT_EQ(r.kind, error_kind::abi_mismatch);
+  EXPECT_TRUE(r.mismatch);
   EXPECT_NE(r.message.find("static C runtime"), std::string::npos) << r.message;
 }
 
