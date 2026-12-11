@@ -28,7 +28,7 @@ endfunction()
 option(NUMSIM_MATERIALS_BATCH_TESTS "Compile single-file tests several to a translation unit" ON)
 set(NUMSIM_MATERIALS_TEST_BATCH_SIZE 6 CACHE STRING "Test files per batch")
 # Tests that need their own flags or check what a lone translation unit includes.
-set(_numsim_standalone_tests test_material_conformance test_host_neutral_includes test_accumulated_tangents test_plugin_loader test_plugin_probe test_plugin_probe_checks test_plugin_stamp test_plugin_dynamic_library)
+set(_numsim_standalone_tests test_material_conformance test_host_neutral_includes test_accumulated_tangents test_plugin_loader test_report_plugins test_plugin_probe test_plugin_probe_checks test_plugin_stamp test_plugin_dynamic_library)
 set(_numsim_batched_sources)
 set(_numsim_test_targets)
 
@@ -259,6 +259,7 @@ if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 add_numsim_test(test_plugin_loader test_plugin_loader.cpp)
+add_numsim_test(test_report_plugins test_report_plugins.cpp)
 # not where the host exports its symbols (-rdynamic): plugins then bind to its type information
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NUMSIM_MATERIALS_HAVE_NO_UNIQUE_VTABLES AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "rdynamic")
   set_source_files_properties(test_plugin_probe.cpp PROPERTIES COMPILE_OPTIONS "-fassume-unique-vtables")
@@ -319,6 +320,9 @@ foreach(_suffix "" ${_numsim_plugin_variants})
                              NUMSIM_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
                              NUMSIM_TEST_VARIANT="${_suffix}")
   add_dependencies(test_plugin_loader${_suffix} ${_numsim_plugin_targets${_suffix}})
+  target_compile_definitions(test_report_plugins${_suffix} PRIVATE ${_numsim_plugin_defs${_suffix}}
+                             NUMSIM_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}" NUMSIM_TEST_VARIANT="${_suffix}")
+  add_dependencies(test_report_plugins${_suffix} plugin_conflict${_suffix} plugin_neo_hooke${_suffix})
   target_compile_definitions(test_plugin_dynamic_library${_suffix} PRIVATE
                              NUMSIM_TEST_PLUGIN_NOT_A_PLUGIN="$<TARGET_FILE:plugin_not_a_plugin${_suffix}>"
                              NUMSIM_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}" NUMSIM_TEST_VARIANT="${_suffix}")

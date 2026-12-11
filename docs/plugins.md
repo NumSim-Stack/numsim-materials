@@ -105,23 +105,29 @@ Failures throw a class derived from `numsim::materials::plugin::error`, which te
 ### In a material report
 
 A report document (`docs/materials/<material>/report.json`) lists plugins under `"plugins"`, relative to the file
-that names them; `material_report` loads them before it builds the model, so the standard includes run the load
-cases and the tangent check on a plugin's material without rebuilding the tool. The plugin's names are model types
-like built-in ones (`point` and `checks` as in any finite-strain report):
+that names them (parameters are not substituted there); `material_report` registers the built-in materials, then
+loads the plugins, then builds the model. So the standard includes run the load cases and the tangent check on a
+plugin's material without rebuilding the tool, and a plugin that offers a built-in name is refused. For a plugin
+that registers a copy of `neo_hooke` as `my_material`:
 
 ```json
 {
+  "title": "my_material",
   "include": ["../standard_finite_strain.json"],
   "plugins": ["../../../build/libmy_plugin.so"],
+  "parameters": {"K": 166666.67, "G": 76923.08},
   "model": {"materials": [
     {"type": "external_deformation_gradient_source", "name": "F"},
-    {"type": "my_material", "name": "law", "deformation_gradient_source": "F"}]}
+    {"type": "deformation_gradient_kinematics", "name": "kinematics", "deformation_gradient_source": "F"},
+    {"type": "my_material", "name": "law", "deformation_gradient_source": "F", "kinematics_source": "kinematics",
+     "K": "$K", "G": "$G"}]},
+  "point": {"deformation_gradient_source": "F", "stress_source": "law"}
 }
 ```
 
-`resolved.json` and the HTML page of `make_report.py` list each plugin with the materials it registered; a plugin
-that fails to load is an input error (exit code 2), with the loader's message. `report::load_plugins<Traits>(doc)`
-(`report/report_plugins.h`) does the same in another program.
+`resolved.json` and the HTML page of `make_report.py` list each plugin once, by its canonical path, with the
+materials it registered; a plugin that fails to load is an input error (exit code 2), with the loader's message.
+`report::load_plugins<Traits>(doc)` (`report/report_plugins.h`) does the same in another program.
 
 ## How a plugin is checked
 

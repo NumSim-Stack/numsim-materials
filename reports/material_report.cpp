@@ -1,7 +1,7 @@
 // material_report <report.json> <output directory>
 // Writes resolved.json, graph.json, per case <case>.csv and <case>_iterations.csv, and per study
 // <study>_<steps>.csv (the study's case run with that many steps per segment). The document's "plugins" are
-// loaded before the model is built; resolved.json lists them as {"file", "materials"}.
+// loaded after the built-in materials, before the model is built; resolved.json lists them as {"file", "materials"}.
 // Exit code 0: all steps converged, 1: a step did not converge, 2: input error.
 
 #include <filesystem>

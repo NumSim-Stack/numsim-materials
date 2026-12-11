@@ -154,19 +154,50 @@ TEST(ReportSpec, IncludeAppendsArraysAndKeepsLocalValues) {
   EXPECT_FALSE(out.contains("include"));
 }
 
-TEST(ReportSpec, PluginsAreRelativeToTheDocumentThatListsThemAndListedOnce) {
+TEST(ReportSpec, PluginsAreRelativeToTheDocumentThatListsThem) {
   auto const dir{std::filesystem::absolute(std::filesystem::temp_directory_path() / "numsim_report_spec_plugins")};
   std::filesystem::create_directories(dir / "sub");
   std::ofstream{dir / "sub" / "standard.json"} << R"({"plugins": ["lib/a.so"]})";
-  auto const out = r::resolve_report(json::parse(R"({"include": ["sub/standard.json"], "plugins": ["b.so", "sub/./lib/a.so"]})"),
-                                     dir.string());
-  EXPECT_EQ(out["plugins"], json::array({(dir / "sub" / "lib" / "a.so").generic_string(), (dir / "b.so").generic_string()}));
+  auto const out = r::resolve_report(json::parse(R"({"include": ["sub/standard.json"], "plugins": ["b.so"]})"), dir.string());
+  ASSERT_EQ(out["plugins"].size(), 2u);
+  EXPECT_EQ(std::filesystem::path{out["plugins"][0].get<std::string>()}, dir / "sub" / "lib" / "a.so");
+  EXPECT_EQ(std::filesystem::path{out["plugins"][1].get<std::string>()}, dir / "b.so");
+}
+
+TEST(ReportSpec, APluginPathThroughALinkedDirectoryResolvesLikeAnInclude) {
+#ifdef _WIN32
+  GTEST_SKIP() << "symbolic links need privileges on Windows";
+#else
+  namespace fs = std::filesystem;
+  auto const dir{fs::absolute(fs::temp_directory_path() / "numsim_report_spec_plugin_link")};
+  fs::create_directories(dir / "real" / "reports");
+  std::error_code exists; // made already by another run of this test
+  fs::create_directory_symlink(dir / "real" / "reports", dir / "link", exists);
+  ASSERT_TRUE(fs::is_directory(dir / "link"));
+  std::ofstream{dir / "real" / "plugin.so"} << "x";
+  std::ofstream{dir / "real" / "standard.json"} << "{}";
+  auto const out = r::resolve_report(json::parse(R"({"include": ["../standard.json"], "plugins": ["../plugin.so"]})"),
+                                     dir / "link");
+  EXPECT_TRUE(fs::exists(out["plugins"][0].get<std::string>()));
+#endif
 }
 
 TEST(ReportSpec, PluginsMustBeAListOfFileNames) {
-  for (auto const *plugins : {R"("a.so")", "[1]", R"([""])"}) {
+  for (auto const *plugins : {R"("a.so")", "[1]", R"([""])", R"(["$plugin"])"}) {
     EXPECT_THROW(r::resolve_report(json::parse(std::string{R"({"plugins": )"} + plugins + "}"), "."),
                  std::invalid_argument) << plugins;
+  }
+}
+
+TEST(ReportSpec, AWrongPluginListNamesTheFileItIsIn) {
+  auto const dir{std::filesystem::temp_directory_path() / "numsim_report_spec_bad_plugins"};
+  std::filesystem::create_directories(dir);
+  std::ofstream{dir / "standard.json"} << R"({"plugins": "a.so"})";
+  try {
+    r::resolve_report(json::parse(R"({"include": ["standard.json"]})"), dir.string());
+    FAIL() << "no exception";
+  } catch (std::invalid_argument const &e) {
+    EXPECT_NE(std::string{e.what()}.find("standard.json"), std::string::npos) << e.what();
   }
 }
 
