@@ -182,7 +182,8 @@ function(numsim_materials_test_plugin name)
     set(_numsim_plugin_targets${_suffix} ${_numsim_plugin_targets${_suffix}} ${name}${_suffix} PARENT_SCOPE)
   endforeach()
 endfunction()
-numsim_materials_test_plugin(plugin_neo_hooke SOURCES plugins/plugin_neo_hooke.cpp)
+numsim_materials_test_plugin(plugin_neo_hooke HEADER numsim-materials/materials/neo_hooke.h
+                             MATERIALS plugin_neo_hooke=numsim::materials::neo_hooke)
 numsim_materials_test_plugin(plugin_saint_venant_kirchhoff SOURCES plugins/plugin_saint_venant_kirchhoff.cpp)
 numsim_materials_test_plugin(plugin_conflict SOURCES plugins/plugin_conflict.cpp)
 numsim_materials_test_plugin(plugin_throws SOURCES plugins/plugin_throws.cpp)
@@ -307,6 +308,11 @@ if(UNIX AND NOT APPLE)
   add_test(NAME PluginCMake.AnAddSubdirectoryConsumerGetsThePluginOptions
            COMMAND ${CMAKE_COMMAND} ${_numsim_consumer_args} -B ${CMAKE_CURRENT_BINARY_DIR}/plugin_consumer
                    ${_numsim_consumer_gold})
+  add_test(NAME PluginCMake.AMaterialThatIsNoNameAndTemplateIsAConfigureError
+           COMMAND ${CMAKE_COMMAND} ${_numsim_consumer_args} -B ${CMAKE_CURRENT_BINARY_DIR}/plugin_consumer_refused
+                   "-DNUMSIM_TEST_MATERIALS=1st=numsim::materials::neo_hooke")
+  set_tests_properties(PluginCMake.AMaterialThatIsNoNameAndTemplateIsAConfigureError PROPERTIES
+                       PASS_REGULAR_EXPRESSION "'1st=numsim::materials::neo_hooke': the name must be an identifier")
 endif()
 foreach(_suffix "" ${_numsim_plugin_variants})
   target_compile_definitions(test_plugin_loader${_suffix} PRIVATE ${_numsim_plugin_defs${_suffix}}

@@ -43,6 +43,19 @@ in `LINK_OPTIONS` as well.
 The file is `$<TARGET_FILE:my_plugin>`: `libmy_plugin.so` on Linux and macOS (CMake names `MODULE` libraries
 `.so` on macOS too), `my_plugin.dll` on Windows.
 
+### Generating the source
+
+`numsim_materials_add_plugin` can write the translation unit itself, from a header and the class templates it
+declares:
+
+```cmake
+numsim_materials_add_plugin(my_plugin HEADER my_material.h MATERIALS my_material=ns::my_material)
+```
+
+Each `name=Template` registers `Template<Traits>` under `name`; `TRAITS <type>` sets the policy (default
+`numsim::materials::material_policy_default`). `HEADER` is a file of the calling project or a name on the include
+path. `name` must be an identifier and the template a (qualified) C++ name; anything else is a configure error.
+
 ## Loading a plugin
 
 ```cpp

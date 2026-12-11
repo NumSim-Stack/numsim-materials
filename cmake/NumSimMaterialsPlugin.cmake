@@ -56,14 +56,44 @@ function(_numsim_materials_keep_plugin_apart target)
   endif()
 endfunction()
 
-# numsim_materials_add_plugin(<target> SOURCES <files...>
+# numsim_materials_add_plugin(<target> SOURCES <files...> | HEADER <file> MATERIALS <name=Template...> [TRAITS <type>]
 #     [LINK <targets...>] [DEFINITIONS <defs...>] [OPTIONS <compile options...>] [LINK_OPTIONS <link options...>])
-# builds a plugin (MODULE library) from the sources that use NUMSIM_MATERIALS_PLUGIN. Options: docs/plugins.md.
+# builds a plugin (MODULE library); MATERIALS registers Template<TRAITS> under name. Options: docs/plugins.md.
 function(numsim_materials_add_plugin target)
-  cmake_parse_arguments(ARG "" "" "SOURCES;LINK;DEFINITIONS;OPTIONS;LINK_OPTIONS" ${ARGN})
+  cmake_parse_arguments(ARG "" "HEADER;TRAITS" "SOURCES;MATERIALS;LINK;DEFINITIONS;OPTIONS;LINK_OPTIONS" ${ARGN})
   set(_sources ${ARG_SOURCES})
+  if(ARG_HEADER OR ARG_MATERIALS)
+    if(NOT ARG_HEADER OR NOT ARG_MATERIALS)
+      message(FATAL_ERROR "numsim_materials_add_plugin(${target}): HEADER and MATERIALS go together")
+    endif()
+    if(NOT ARG_TRAITS)
+      set(ARG_TRAITS numsim::materials::material_policy_default)
+    endif()
+    # a file of this project, else a name on the include path
+    get_filename_component(_header "${ARG_HEADER}" ABSOLUTE)
+    if(NOT EXISTS "${_header}")
+      set(_header "${ARG_HEADER}")
+    endif()
+    set(_body "")
+    foreach(_item IN LISTS ARG_MATERIALS)
+      if(NOT _item MATCHES "^([^=]+)=(.+)$")
+        message(FATAL_ERROR "numsim_materials_add_plugin(${target}): '${_item}' is not name=Template")
+      endif()
+      set(_name "${CMAKE_MATCH_1}")
+      set(_template "${CMAKE_MATCH_2}")
+      if(NOT _name MATCHES "^[A-Za-z_][A-Za-z0-9_]*$" OR NOT _template MATCHES "^[A-Za-z_][A-Za-z0-9_:]*$")
+        message(FATAL_ERROR "numsim_materials_add_plugin(${target}): '${_item}': the name must be an identifier "
+                            "and the template a (qualified) C++ name")
+      endif()
+      string(APPEND _body "  reg.add<${_template}<${ARG_TRAITS}>>(\"${_name}\");\n")
+    endforeach()
+    set(_generated "${CMAKE_CURRENT_BINARY_DIR}/${target}_plugin.cpp")
+    file(GENERATE OUTPUT "${_generated}" CONTENT
+"#include \"${_header}\"\n#include \"numsim-materials/plugin/plugin.h\"\n\nNUMSIM_MATERIALS_PLUGIN(${ARG_TRAITS}, reg) {\n${_body}}\n")
+    list(APPEND _sources "${_generated}")
+  endif()
   if(NOT _sources)
-    message(FATAL_ERROR "numsim_materials_add_plugin(${target}): give SOURCES")
+    message(FATAL_ERROR "numsim_materials_add_plugin(${target}): give SOURCES or HEADER and MATERIALS")
   endif()
 
   add_library(${target} MODULE ${_sources})
