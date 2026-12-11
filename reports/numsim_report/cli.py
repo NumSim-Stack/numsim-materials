@@ -5,6 +5,8 @@ Writes <directory>/<material>.html, self-contained (figures embedded), and an in
 
 report.json
   include      files merged first (arrays appended, local keys win)
+  plugins      material plugins (shared libraries) loaded before the model is built, relative to the
+               file that lists them; their materials are then types of the model like built-in ones
   parameters   values; every string "$name" in the document is replaced by parameters.name
   derived      expressions of the parameters ("E": "9 * K * G / (3 * K + G)")
   model        the material graph, a json_model document {"materials": [...]}

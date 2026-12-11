@@ -154,4 +154,20 @@ TEST(ReportSpec, IncludeAppendsArraysAndKeepsLocalValues) {
   EXPECT_FALSE(out.contains("include"));
 }
 
+TEST(ReportSpec, PluginsAreRelativeToTheDocumentThatListsThemAndListedOnce) {
+  auto const dir{std::filesystem::absolute(std::filesystem::temp_directory_path() / "numsim_report_spec_plugins")};
+  std::filesystem::create_directories(dir / "sub");
+  std::ofstream{dir / "sub" / "standard.json"} << R"({"plugins": ["lib/a.so"]})";
+  auto const out = r::resolve_report(json::parse(R"({"include": ["sub/standard.json"], "plugins": ["b.so", "sub/./lib/a.so"]})"),
+                                     dir.string());
+  EXPECT_EQ(out["plugins"], json::array({(dir / "sub" / "lib" / "a.so").generic_string(), (dir / "b.so").generic_string()}));
+}
+
+TEST(ReportSpec, PluginsMustBeAListOfFileNames) {
+  for (auto const *plugins : {R"("a.so")", "[1]", R"([""])"}) {
+    EXPECT_THROW(r::resolve_report(json::parse(std::string{R"({"plugins": )"} + plugins + "}"), "."),
+                 std::invalid_argument) << plugins;
+  }
+}
+
 } // namespace

@@ -10,7 +10,8 @@
 #include <nlohmann/json.hpp>
 
 /// Report documents: "include" files are merged first (arrays appended, named entries replaced
-/// by name, local keys win), then every string "$name" is replaced by parameters.name.
+/// by name, local keys win), then every string "$name" is replaced by parameters.name. "plugins" names
+/// files relative to the document that lists them; the result holds each absolute path once.
 namespace numsim::materials::report {
 
 namespace detail {
@@ -61,6 +62,24 @@ inline void substitute(nlohmann::json &j, nlohmann::json const &parameters, std:
   }
 }
 
+/// Paths of the document are UTF-8 text, also on Windows.
+inline std::filesystem::path utf8_path(std::string const &text) { return std::u8string{text.begin(), text.end()}; }
+
+inline std::string utf8_text(std::filesystem::path const &path) {
+  auto const text{path.generic_u8string()};
+  return {text.begin(), text.end()};
+}
+
+inline nlohmann::json absolute_plugins(nlohmann::json const &list, std::filesystem::path const &dir) {
+  auto const no_name{[](nlohmann::json const &p) { return !p.is_string() || p.get_ref<std::string const &>().empty(); }};
+  if (!list.is_array() || std::any_of(list.begin(), list.end(), no_name))
+    throw std::invalid_argument("plugins: expected a list of file names, got " + list.dump());
+  auto out = nlohmann::json::array();
+  for (auto const &p : list)
+    out.push_back(utf8_text(std::filesystem::absolute(dir / utf8_path(p.get<std::string>())).lexically_normal()));
+  return out;
+}
+
 inline nlohmann::json load_included(nlohmann::json const &spec, std::filesystem::path const &dir, int depth = 0) {
   if (depth > 16)
     throw std::invalid_argument("include: nesting deeper than 16 levels (a cycle?) at " + dir.string());
@@ -75,6 +94,8 @@ inline nlohmann::json load_included(nlohmann::json const &spec, std::filesystem:
   }
   auto local = spec;
   local.erase("include");
+  if (local.contains("plugins"))
+    local["plugins"] = absolute_plugins(local["plugins"], dir);
   merge_into(merged, local);
   return merged;
 }
@@ -84,6 +105,13 @@ inline nlohmann::json load_included(nlohmann::json const &spec, std::filesystem:
 /// The report document with includes merged, parameters substituted and "parameter_usage" added.
 inline nlohmann::json resolve_report(nlohmann::json const &spec, std::filesystem::path const &dir) {
   auto out = detail::load_included(spec, dir);
+  if (out.contains("plugins")) {
+    auto unique = nlohmann::json::array();
+    for (auto const &p : out["plugins"])
+      if (std::find(unique.begin(), unique.end(), p) == unique.end())
+        unique.push_back(p);
+    out["plugins"] = unique;
+  }
   auto const parameters = out.value("parameters", nlohmann::json::object());
   auto usage = nlohmann::json::object();
   for (auto const &[key, value] : parameters.items())

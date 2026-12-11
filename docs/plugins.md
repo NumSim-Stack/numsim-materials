@@ -102,6 +102,27 @@ Failures throw a class derived from `numsim::materials::plugin::error`, which te
 | `name_conflict_error`   | a material name is registered already (built in, or by another plugin, which the message names) or twice by the plugin; nothing of the plugin is registered |
 | `registration_error`    | the plugin's registration code threw, or adding its materials failed (out of memory) |
 
+### In a material report
+
+A report document (`docs/materials/<material>/report.json`) lists plugins under `"plugins"`, relative to the file
+that names them; `material_report` loads them before it builds the model, so the standard includes run the load
+cases and the tangent check on a plugin's material without rebuilding the tool. The plugin's names are model types
+like built-in ones (`point` and `checks` as in any finite-strain report):
+
+```json
+{
+  "include": ["../standard_finite_strain.json"],
+  "plugins": ["../../../build/libmy_plugin.so"],
+  "model": {"materials": [
+    {"type": "external_deformation_gradient_source", "name": "F"},
+    {"type": "my_material", "name": "law", "deformation_gradient_source": "F"}]}
+}
+```
+
+`resolved.json` and the HTML page of `make_report.py` list each plugin with the materials it registered; a plugin
+that fails to load is an input error (exit code 2), with the loader's message. `report::load_plugins<Traits>(doc)`
+(`report/report_plugins.h`) does the same in another program.
+
 ## How a plugin is checked
 
 The host never relies on the plugin and itself sharing symbols for the factory. It first reads a small

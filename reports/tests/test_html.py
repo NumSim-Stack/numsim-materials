@@ -44,5 +44,11 @@ class SectionTest(unittest.TestCase):
         self.assertIn("1/2", page)
         self.assertFalse(h.ReportSummary("b", 2, 2, False).ok)
 
+    def test_plugins_are_listed_with_their_materials(self):
+        out = h.plugin_section({"plugins": [{"file": "/p/libmy_law.so", "materials": ["law_a", "law_b"]}]})
+        self.assertIn("<h2>Plugins</h2>", out)
+        self.assertIn("<td>/p/libmy_law.so</td><td>law_a, law_b</td>", out)
+        self.assertEqual(h.plugin_section(SPEC), "")
+
     def test_figures_are_embedded(self):
         self.assertTrue(h.data_uri(b"\x89PNG").startswith("data:image/png;base64,"))
