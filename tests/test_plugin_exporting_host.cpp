@@ -38,7 +38,8 @@ void expect_own_copy(char const *plugin, std::string const &name) {
   EXPECT_EQ(creation_failure("demo_host", "value"), "");
 }
 
-void expect_refused_for_its_runtime(char const *plugin) {
+// Only the static-runtime plugins use it, and they are not built on every platform.
+[[maybe_unused]] void expect_refused_for_its_runtime(char const *plugin) {
   try {
     nm::plugin::load_plugin(plugin);
     ADD_FAILURE() << "loaded";
