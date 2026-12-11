@@ -155,8 +155,12 @@ configure_file(include/numsim-materials/version.h.in
 target_include_directories(${PROJECT_NAME} INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>)
 
+include(cmake/NumSimMaterialsCompiler.cmake)
+numsim_materials_apply_compiler_options(${PROJECT_NAME})
+
 target_link_libraries(${PROJECT_NAME} INTERFACE
   numsim-core::numsim-core tmech::tmech nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+include(cmake/NumSimMaterialsPlugin.cmake)
 set(NUMSIM_MATERIALS_EXPORTED_DEPS numsim-core tmech nlohmann_json)
 if(TARGET Boost::headers)
   target_link_libraries(${PROJECT_NAME} INTERFACE Boost::headers)
@@ -225,6 +229,11 @@ install(
 install(
   FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/numsim-materials/version.h"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/numsim-materials
+)
+
+install(
+  FILES cmake/NumSimMaterialsPlugin.cmake cmake/NumSimMaterialsCompiler.cmake cmake/numsim-materials-plugin.dynlist
+  DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/cmake
 )
 
 install(
