@@ -145,11 +145,17 @@ TEST(PluginStampContent, NamesTheTmechVersionOfTheCompiledHeaders) {
   EXPECT_NE(std::string{storage.value.versions}.find("tmech " + expected), std::string::npos) << storage.value.versions;
 }
 
-TEST(PluginStampContent, FillsEveryLayoutEntry) {
+TEST(PluginStampContent, ListsTheRegistrarAndTheProbeInTheLayout) {
   auto const layout{nm::plugin::layout_of<policy>()};
   EXPECT_EQ(layout.size(), nm::plugin::layout_entry_count);
-  for (auto const &e : layout)
-    EXPECT_GT(e.size, 0u) << e.name;
+  bool registrar{false}, probe{false};
+  for (auto const &e : layout) {
+    registrar |= std::string{e.name} == "registrar" && e.size == sizeof(nm::plugin::registrar<policy>);
+    probe |= std::string{e.name} == "probe_data" && e.size == sizeof(nm::plugin::probe_data<policy>);
+    EXPECT_GT(e.size, 0u) << e.name; // every entry is filled
+  }
+  EXPECT_TRUE(registrar);
+  EXPECT_TRUE(probe);
 }
 
 } // namespace

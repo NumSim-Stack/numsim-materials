@@ -28,7 +28,7 @@ endfunction()
 option(NUMSIM_MATERIALS_BATCH_TESTS "Compile single-file tests several to a translation unit" ON)
 set(NUMSIM_MATERIALS_TEST_BATCH_SIZE 6 CACHE STRING "Test files per batch")
 # Tests that need their own flags or check what a lone translation unit includes.
-set(_numsim_standalone_tests test_material_conformance test_host_neutral_includes test_accumulated_tangents test_plugin_stamp)
+set(_numsim_standalone_tests test_material_conformance test_host_neutral_includes test_accumulated_tangents test_plugin_stamp test_plugin_probe_checks test_plugin_dynamic_library)
 set(_numsim_batched_sources)
 set(_numsim_test_targets)
 
@@ -154,8 +154,23 @@ add_numsim_test(test_material_point test_material_point.cpp)
 add_numsim_test(test_iteration_groups test_iteration_groups.cpp)
 add_numsim_test(test_residual_system test_residual_system.cpp)
 add_numsim_test(test_system_plasticity test_system_plasticity.cpp)
-# The plugin stamp and its check, in one process.
+# The parts of plugin loading that need no plugin, each tested in one process.
 add_numsim_test(test_plugin_stamp test_plugin_stamp.cpp)
+add_numsim_test(test_plugin_probe_checks test_plugin_probe_checks.cpp)
+add_numsim_test(test_plugin_registrar test_plugin_registrar.cpp)
+add_numsim_test(test_plugin_dynamic_library test_plugin_dynamic_library.cpp)
+set(_numsim_plugin_variants "")
+if(NUMSIM_SANITIZER_TESTS)
+  set(_numsim_plugin_variants "_asan")
+endif()
+# A shared library without the plugin entry points, for the platform layer to map.
+add_library(plugin_not_a_plugin MODULE plugins/plugin_not_a_plugin.cpp)
+foreach(_suffix "" ${_numsim_plugin_variants})
+  target_compile_definitions(test_plugin_dynamic_library${_suffix} PRIVATE
+                             NUMSIM_TEST_PLUGIN_NOT_A_PLUGIN="$<TARGET_FILE:plugin_not_a_plugin>"
+                             NUMSIM_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}" NUMSIM_TEST_VARIANT="${_suffix}")
+  add_dependencies(test_plugin_dynamic_library${_suffix} plugin_not_a_plugin)
+endforeach()
 
 # Two sources: the counting operator new must not be batched with other tests.
 add_numsim_test(test_system_allocations test_system_allocations.cpp counting_new.cpp)

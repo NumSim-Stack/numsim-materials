@@ -14,6 +14,8 @@
 
 #include "numsim-materials/core/history_property.h"
 #include "numsim-materials/core/object_store.h"
+#include "numsim-materials/plugin/plugin_probe.h"
+#include "numsim-materials/plugin/registrar.h"
 
 #define NUMSIM_MATERIALS_STRINGIZE_IMPL(x) #x
 #define NUMSIM_MATERIALS_STRINGIZE(x) NUMSIM_MATERIALS_STRINGIZE_IMPL(x)
@@ -153,8 +155,9 @@ public:
   using error::error;
 };
 
-/// Bumped whenever the stamp or the entry points change incompatibly. The static_assert on the stamp's layout
-/// below is the reminder; a change of an entry point's meaning has to be remembered.
+/// Bumped whenever the stamp, the registrar, the probe_data or the entry points change incompatibly. The
+/// static_assert on the stamp's layout below is the reminder; a change of the members of registrar or probe_data
+/// (the layout table lists their sizes, which catches most) or of an entry point's meaning has to be remembered.
 inline constexpr std::uint32_t abi_version = 1;
 
 /// Bumped by hand whenever anything a plugin and its host share (material_interface, material_base, the property
@@ -199,8 +202,9 @@ template <typename T> constexpr layout_entry entry_of(char const *name) noexcept
 }
 
 /// The types the host and a plugin pass across: tmech tensors (their alignment follows the SIMD width the
-/// translation unit was built for), the material interface, the properties, the handlers and the registry.
-inline constexpr std::size_t layout_entry_count{15};
+/// translation unit was built for), the material interface, the properties, the handlers, the registry, the
+/// registrar and the probe.
+inline constexpr std::size_t layout_entry_count{17};
 
 template <typename Traits> constexpr auto layout_of() noexcept {
   using store = object_store<Traits>;
@@ -225,7 +229,9 @@ template <typename Traits> constexpr auto layout_of() noexcept {
       entry_of<typename Traits::InputParameterController>("InputParameterController"),
       entry_of<typename store::factory_type>("factory"),
       entry_of<std::string>("std::string"),
-      entry_of<std::function<void()>>("std::function")};
+      entry_of<std::function<void()>>("std::function"),
+      entry_of<registrar<Traits>>("registrar"),
+      entry_of<probe_data<Traits>>("probe_data")};
 }
 
 /// A stamp with the table it points to. Keep it in an object of your own (a plugin: a static local of its
