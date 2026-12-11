@@ -156,7 +156,7 @@ target_include_directories(${PROJECT_NAME} INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>)
 
 target_link_libraries(${PROJECT_NAME} INTERFACE
-  numsim-core::numsim-core tmech::tmech nlohmann_json::nlohmann_json)
+  numsim-core::numsim-core tmech::tmech nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 set(NUMSIM_MATERIALS_EXPORTED_DEPS numsim-core tmech nlohmann_json)
 if(TARGET Boost::headers)
   target_link_libraries(${PROJECT_NAME} INTERFACE Boost::headers)
