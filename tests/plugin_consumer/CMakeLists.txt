@@ -38,3 +38,15 @@ if(DEFINED NUMSIM_TEST_GOLD)
                               SOURCES ${NUMSIM_MATERIALS_SOURCE_DIR}/tests/plugins/plugin_saint_venant_kirchhoff.cpp)
   expect_symbolic(consumer_gold ON)
 endif()
+
+# A generated source goes to the binary directory of the calling project.
+numsim_materials_add_plugin(consumer_generated HEADER numsim-materials/materials/neo_hooke.h
+                            MATERIALS consumer_neo_hooke=numsim::materials::neo_hooke)
+get_target_property(_sources consumer_generated SOURCES)
+if(NOT _sources STREQUAL "${CMAKE_CURRENT_BINARY_DIR}/consumer_generated_plugin.cpp")
+  message(FATAL_ERROR "the generated source is not where expected: ${_sources}")
+endif()
+if(DEFINED NUMSIM_TEST_MATERIALS)
+  numsim_materials_add_plugin(consumer_refused HEADER numsim-materials/materials/neo_hooke.h
+                              MATERIALS ${NUMSIM_TEST_MATERIALS})
+endif()
