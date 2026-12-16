@@ -34,7 +34,9 @@ public:
         m_kinematics(base::template get_parameter<std::string>("kinematics_source")),
         m_F_inv(base::template add_input<tensor2>(m_kinematics, "inverse", nm::EdgeKind::Global)),
         m_J(base::template add_input<value_type>(m_kinematics, "determinant", nm::EdgeKind::Global)) {
-    base::add_callback(&neo_hooke_copy::update, m_P, m_A).reads(m_F, m_F_inv, m_J);
+    base::add_callback(&neo_hooke_copy::update, m_P, m_A).reads(m_F, m_F_inv, m_J).partials(m_P, m_F, m_F_inv, m_J);
+    base::unsymmetric_output(m_P);
+    base::unsymmetric_output(m_A);
   }
 
   static input_parameter_controller parameters() {
@@ -59,6 +61,11 @@ public:
     m_P = m_G * (F - FinvT) + lambda * lnJ * FinvT;
     m_A = m_G * tmech::otimesu(I, I) + (m_G - lambda * lnJ) * tmech::otimesl(FinvT, Finv) +
           lambda * tmech::otimes(FinvT, FinvT);
+    if (base::want_partials()) {
+      base::partial(m_P, m_F) = m_G * tmech::otimesu(I, I);
+      base::partial(m_P, m_F_inv) = (lambda * lnJ - m_G) * tmech::otimesl(I, I);
+      base::partial(m_P, m_J) = lambda / J * FinvT;
+    }
   }
 
 private:
