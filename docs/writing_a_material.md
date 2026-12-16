@@ -77,6 +77,9 @@ such a value calls it, whether or not it declares partials:
 
 `check_partials()` reports every rank-2 or rank-4 output and read that is not (minor-)symmetric but not declared.
 
+Partials (`.partials()`, `want_partials()`, `partial()`), derivative requests and their checks are described in
+[derivatives.md](derivatives.md).
+
 ## 2. One callback per computation, with its reads
 
 ```cpp
@@ -182,6 +185,7 @@ The first output of a callback cannot be on demand. A host `get` of an unread on
   - The input's history codec sets the directions: one for a scalar, three for a vector, six for a symmetric tensor (`codecs::strain`), nine for a full one (`codecs::two_point`). A rank-2 history declared without a codec gets `codecs::strain`, so only its symmetric part is perturbed.
   - A symmetric input's directions see only A_ij + A_ji of the analytical; its skew part (`check.asymmetry`) counts as error too.
   - Optional: `step` (1e-7), `step_kind` (`absolute`, or `relative`: step · max(|x_k|, 1)), `scheme` (`central` or `forward`), `components` (index pairs (i, j) of a tensor, indices of a vector), `report_threshold` (1e-2: prints the mismatching components above it).
+  - `check_partials(ctx, material)` checks each declared partial of a material against central differences of its callback; see [derivatives.md](derivatives.md), section 6.
 - **Inspecting the graph:**
   - `ctx.dump()` prints the execution order and marks the constant outputs;
   - `ctx.is_constant(material, property)` asks for one output.
