@@ -11,6 +11,7 @@ elseif(NUMSIM_MATERIALS_DEBUG_CHECKS)
   message(WARNING "numsim-materials benchmarks: NUMSIM_MATERIALS_DEBUG_CHECKS is on; the timings include the checks")
 endif()
 
-add_executable(numsim_materials_benchmark material_point_benchmark.cpp kernel_benchmark.cpp)
+add_executable(numsim_materials_benchmark material_point_benchmark.cpp kernel_benchmark.cpp
+                                          derivative_breakdown_benchmark.cpp)
 target_link_libraries(numsim_materials_benchmark PRIVATE numsim-materials::numsim-materials benchmark::benchmark_main)
 target_compile_options(numsim_materials_benchmark PRIVATE -O3 -march=native)
