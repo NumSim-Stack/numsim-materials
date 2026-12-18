@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <tmech/tmech.h>
+#include "numsim-materials/core/lebedev.h"
 #include "numsim-materials/core/tensor_identities.h"
 
 /// Hill's polarisation tensor P of an ellipsoid in an anisotropic medium C (S = P : C):
@@ -187,6 +188,60 @@ template <typename T, azimuth_mapping Mapping = azimuth_mapping::balanced>
       }
     }
   return rule;
+}
+
+/// Ellipsoid as above by Lebedev nodes u mapped to xi = R A^-1 u / |A^-1 u|, which absorbs the weight
+/// a1 a2 a3 / |A xi|^3 exactly; one node per antipodal pair. An infinite axis uses the line rule, at least 48 points.
+template <typename T, azimuth_mapping Mapping = azimuth_mapping::balanced>
+[[nodiscard]] std::vector<node<T>> lebedev(std::array<T, 3> const &a, tmech::tensor<T, 3, 2> const &R, std::size_t degree) {
+  auto const nodes{numsim::materials::lebedev::rule(degree)};
+  auto const [e, idx]{frame(a, R)};
+  auto const axes{normalised_axes(a, idx)};
+  if (std::isinf(a[idx[0]]))
+    return cylinder<T, Mapping>(axes[idx[1]], axes[idx[2]], e[idx[1]], e[idx[2]], std::max<std::size_t>(degree + 1, 48));
+  constexpr T zero{1e-12};
+  T const smallest{axes[idx[2]]};
+  std::vector<node<T>> rule;
+  for (auto const &q : nodes) {
+    T const u[3]{T(q.x), T(q.y), T(q.z)};
+    if (!(u[2] > zero || (u[2] > -zero && (u[1] > zero || (u[1] > -zero && u[0] > 0)))))
+      continue; // the partner -u carries the same weight
+    tmech::tensor<T, 3, 1> xi{u[0] * (smallest / axes[0]) * e[0] + u[1] * (smallest / axes[1]) * e[1] + u[2] * (smallest / axes[2]) * e[2]};
+    rule.push_back({tmech::tensor<T, 3, 1>{xi / tmech::norm(xi)}, 2 * T(q.w)});
+  }
+  return rule;
+}
+
+enum class quadrature { automatic, legendre, lebedev };
+
+/// The scheme and its order: Gauss points per panel (legendre) or the Lebedev degree; azimuth mapping is
+/// used by Legendre and by the cylinder line rule under either quadrature.
+struct scheme {
+  quadrature kind{quadrature::automatic};
+  std::size_t order{12};
+  azimuth_mapping mapping{azimuth_mapping::balanced};
+};
+
+/// The largest Lebedev table: the automatic sphere rule, whose Legendre pole would single out an axis.
+inline constexpr std::size_t sphere_degree{77};
+
+template <typename T, azimuth_mapping Mapping>
+[[nodiscard]] std::vector<node<T>> mapped_rule(std::array<T, 3> const &a, tmech::tensor<T, 3, 2> const &R, scheme const &s) {
+  if (s.kind == quadrature::lebedev)
+    return lebedev<T, Mapping>(a, R, s.order);
+  if (s.kind == quadrature::automatic && a[0] == a[1] && a[1] == a[2])
+    return lebedev<T, Mapping>(a, R, sphere_degree);
+  return legendre<T, Mapping>(a, R, s.order);
+}
+
+template <typename T>
+[[nodiscard]] std::vector<node<T>> rule(std::array<T, 3> const &a, tmech::tensor<T, 3, 2> const &R, scheme const &s) {
+  switch (s.mapping) {
+  case azimuth_mapping::none: return mapped_rule<T, azimuth_mapping::none>(a, R, s);
+  case azimuth_mapping::balanced: return mapped_rule<T, azimuth_mapping::balanced>(a, R, s);
+  case azimuth_mapping::flat_weight: return mapped_rule<T, azimuth_mapping::flat_weight>(a, R, s);
+  }
+  throw std::invalid_argument("polarisation: unknown azimuth mapping");
 }
 
 } // namespace numsim::materials::polarisation
