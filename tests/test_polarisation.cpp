@@ -114,6 +114,34 @@ TEST(Polarisation, AnEllipticCylinderIsTheClosedForm) {
   EXPECT_LT(relative(S, nm::eshelby::ellipsoid(nu, T{2}, inf, T{0.5})), 1e-10);
 }
 
+TEST(Polarisation, AzimuthMappingsResolveAnEllipticCylinder) {
+  T const nu{0.3};
+  tensor4 const C{nm::isotropic_stiffness<T, 3>(nm::bulk_modulus(T{1}, nu), nm::shear_modulus(T{1}, nu))};
+  tensor4 const expected{nm::eshelby::ellipsoid(nu, inf, T{1000}, T{1})};
+  for (auto const mapping : {pol::azimuth_mapping::none, pol::azimuth_mapping::balanced, pol::azimuth_mapping::flat_weight}) {
+    auto const rule{pol::rule<T>({inf, 1000, 1}, identity(), {pol::quadrature::legendre, 12, mapping})};
+    SCOPED_TRACE(static_cast<int>(mapping));
+    T weight_sum{0};
+    for (auto const &node : rule)
+      weight_sum += node.weight;
+    EXPECT_NEAR(weight_sum, 1, 1e-10);
+    EXPECT_GT(rule.size(), 48u);
+    EXPECT_LT(relative(tensor4{tmech::dcontract(hill(rule, C), C)}, expected), 1e-9);
+  }
+}
+
+TEST(Polarisation, AStronglyTriaxialEllipsoidHasUnitWeight) {
+  T const nu{0.3};
+  tensor4 const C{nm::isotropic_stiffness<T, 3>(nm::bulk_modulus(T{1}, nu), nm::shear_modulus(T{1}, nu))};
+  auto const rule{pol::rule<T>({1e6, 1000, 1}, identity(), {})};
+  T weight_sum{0};
+  for (auto const &node : rule)
+    weight_sum += node.weight;
+  EXPECT_NEAR(weight_sum, 1, 1e-8);
+  tensor4 const S{tmech::dcontract(hill(rule, C), C)};
+  EXPECT_LT(relative(S, nm::eshelby::ellipsoid(nu, T{1e6}, T{1000}, T{1})), 1e-7);
+}
+
 TEST(Polarisation, CommonAxisScaleDoesNotChangeTheRule) {
   auto const compare = [](auto const &first, auto const &second) {
     ASSERT_EQ(first.size(), second.size());

@@ -128,8 +128,8 @@ graph** (§5).
   the circle across its axis. `"quadrature": "auto"` is the default: it uses Legendre for non-spheres and Lebedev
   degree 77 for spheres, whose shape frame has no preferred axis. Explicit `"quadrature": "legendre"` uses the
   requested `quadrature_order` for every shape, including spheres. The order is the number of Gauss points per
-  panel (4× that in the azimuth), 2 to 64. Use a higher explicit Legendre order to check sphere accuracy in a
-  strongly anisotropic medium.
+  panel (at least 4× that in the azimuth), 2 to 64. The azimuth count also grows with the transverse axis ratio.
+  Use a higher explicit Legendre order to check sphere accuracy in a strongly anisotropic medium.
   In an isotropic medium the default reproduces the closed-form Eshelby tensors to 1e-10 for spheres,
   cylinders, spheroids of aspect ratio 0.01 to 1000 and moderately triaxial ellipsoids.
   In an anisotropic medium the accuracy depends on how the shape lies in it. Relative error in ℙ in a
@@ -154,6 +154,11 @@ graph** (§5).
   (3 … 77, default 41); an infinite axis uses the line rule with at least 48 points. It pays for spheres and
   near-spherical shapes. For elongated and flat shapes the nodes miss the weight's peak region and it converges
   slowly (see the table); keep `legendre` there.
+  `"azimuth_mapping"` selects the angular map for the Legendre rule and for either quadrature's cylinder line
+  rule: `"none"` uses no stretch, `"balanced"` (default) uses √(a_q/a_r), and `"flat_weight"` uses a_q/a_r.
+  The rule increases its azimuth count with the axis ratio for each choice; a rule requiring more than one
+  million directions is rejected. `flat_weight` makes the cylinder's geometric weights constant, but can leave
+  the tensor integrand sharply varying, so compare orders to check the result.
   The axes are normalized before either rule is built: a common size change has no effect. Axis ratios too
   narrow to resolve in floating point are rejected. Compare results at increasing quadrature orders to assess
   integration accuracy; the fixed point `tolerance` alone does not measure it.

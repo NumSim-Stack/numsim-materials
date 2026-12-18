@@ -343,6 +343,9 @@ TEST(MeanFieldKernels, SelfConsistentQuadratureIsValidated) {
     EXPECT_NE(what.find("legendre"), std::string::npos) << what;
     EXPECT_NE(what.find("lebedev"), std::string::npos) << what;
   }
+  PH bad_mapping{self_consistent_parameters()};
+  bad_mapping.insert<std::string>("azimuth_mapping", "cubic");
+  EXPECT_THROW(make("self_consistent", bad_mapping), std::invalid_argument);
   PH q{self_consistent_parameters()};
   q.insert<std::string>("quadrature", "lebedev");
   q.insert<int>("lebedev_degree", 12);
@@ -367,6 +370,28 @@ TEST(MeanFieldKernels, SelfConsistentQuadratureIsValidated) {
     FAIL() << "quadrature_order 65 was accepted";
   } catch (std::invalid_argument const &e) {
     EXPECT_NE(std::string{e.what()}.find("64"), std::string::npos) << e.what();
+  }
+}
+
+TEST(MeanFieldKernels, SelfConsistentEllipticCylindersStayAboveTheReussBound) {
+  tensor4 const C0{iso(nm::bulk_modulus(T{1}, T{0.3}), nm::shear_modulus(T{1}, T{0.3}))}, C1{10 * C0};
+  PH axes;
+  axes.insert<std::vector<T>>("semi_axes", {std::numeric_limits<T>::infinity(), 1000, 1});
+  std::array<mf::phase_view<T>, 2> const phases{{{0.7, &C0, nullptr}, {0.3, &C1, nullptr}}};
+  tensor4 const reuss{C0 / (0.7 + 0.3 / 10)};
+  tmech::tensor<T, 3, 2> shear;
+  shear(0, 2) = shear(2, 0) = 1;
+  for (auto const *mapping : {"none", "balanced", "flat_weight"}) {
+    SCOPED_TRACE(mapping);
+    PH p;
+    p.insert<std::map<std::string, spec>>("shapes", {{"matrix", spec{"ellipsoid", axes}}, {"spheres", spec{"ellipsoid", axes}}});
+    p.insert<std::string>("azimuth_mapping", mapping);
+    p.insert<int>("max_iterations", 500);
+    auto k{make("self_consistent", p)};
+    std::array<tensor4, 2> A;
+    k->concentrations(phases, A);
+    tensor4 const effective{0.7 * tmech::dcontract(C0, A[0]) + 0.3 * tmech::dcontract(C1, A[1])};
+    EXPECT_GE(energy(effective, shear), energy(reuss, shear) - 1e-8);
   }
 }
 

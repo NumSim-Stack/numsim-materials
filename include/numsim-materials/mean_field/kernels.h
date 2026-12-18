@@ -149,7 +149,8 @@ public:
 ///
 /// Parameters: "shapes" {phase: {"type": sphere | cylinder | spheroid | ellipsoid, ...}} for every phase,
 /// "reference", "quadrature": "auto" (default: Legendre for non-spheres, Lebedev 77 for spheres), "legendre"
-/// ("quadrature_order" 12 points per panel, at most 64) or "lebedev" ("lebedev_degree" 41, a tabled degree),
+/// ("quadrature_order" 12 points per panel, at most 64) or "lebedev" ("lebedev_degree" 41, a tabled degree);
+/// "azimuth_mapping": "none", "balanced" (default), or "flat_weight" for Legendre and cylinder line rules,
 /// "relaxation" (0.5, in (0, 1]), "tolerance" (1e-10),
 /// "max_iterations" (100).
 template <typename Traits>
@@ -165,7 +166,8 @@ public:
       : base(std::move(p)), m_reference(parse_reference(base::template get<std::string>("reference"))),
         m_relaxation(base::template get<value_type>("relaxation")), m_tolerance(base::template get<value_type>("tolerance")),
         m_max_iterations(base::template get<int>("max_iterations")), m_order(base::template get<int>("quadrature_order")),
-        m_degree(base::template get<int>("lebedev_degree")), m_quadrature(parse_quadrature(base::template get<std::string>("quadrature"))) {
+        m_degree(base::template get<int>("lebedev_degree")), m_quadrature(parse_quadrature(base::template get<std::string>("quadrature"))),
+        m_mapping(parse_azimuth_mapping(base::template get<std::string>("azimuth_mapping"))) {
     if (!(m_relaxation > 0 && m_relaxation <= 1))
       throw std::invalid_argument("self_consistent: relaxation must lie in (0, 1]");
     if (!(m_tolerance > 0))
@@ -188,6 +190,7 @@ public:
     required<std::map<std::string, spec>>(para, "shapes");
     optional<std::string>(para, "reference", std::string{"anisotropic"});
     optional<std::string>(para, "quadrature", std::string{"auto"});
+    optional<std::string>(para, "azimuth_mapping", std::string{"balanced"});
     optional<int>(para, "quadrature_order", 12);
     optional<int>(para, "lebedev_degree", 41);
     optional<value_type>(para, "relaxation", value_type{0.5});
@@ -209,7 +212,7 @@ public:
       m_shapes.push_back(shape_registry<Traits>().make(it->second));
       if (m_reference == reference_medium::anisotropic)
         m_rules.push_back(m_shapes.back()->polarisation_rule(
-            {m_quadrature, static_cast<std::size_t>(m_quadrature == polarisation::quadrature::lebedev ? m_degree : m_order)}));
+            {m_quadrature, static_cast<std::size_t>(m_quadrature == polarisation::quadrature::lebedev ? m_degree : m_order), m_mapping}));
     }
   }
 
@@ -279,12 +282,23 @@ private:
     throw std::invalid_argument("self_consistent: unknown quadrature '" + s + "' (auto, legendre, lebedev)");
   }
 
+  static polarisation::azimuth_mapping parse_azimuth_mapping(std::string const &s) {
+    if (s == "none")
+      return polarisation::azimuth_mapping::none;
+    if (s == "balanced")
+      return polarisation::azimuth_mapping::balanced;
+    if (s == "flat_weight")
+      return polarisation::azimuth_mapping::flat_weight;
+    throw std::invalid_argument("self_consistent: unknown azimuth_mapping '" + s + "' (none, balanced, flat_weight)");
+  }
+
   static constexpr int max_order{64}; ///< ~1.8e5 directions per phase at aspect ratio 1000
 
   reference_medium m_reference;
   value_type m_relaxation, m_tolerance;
   int m_max_iterations, m_order, m_degree;
   polarisation::quadrature m_quadrature;
+  polarisation::azimuth_mapping m_mapping;
   std::vector<std::unique_ptr<shape<Traits>>> m_shapes;
   std::vector<typename shape<Traits>::rule> m_rules; ///< polarisation rules of the anisotropic reference
   std::optional<tensor4> m_C; ///< the last converged medium: a warm start, not history
