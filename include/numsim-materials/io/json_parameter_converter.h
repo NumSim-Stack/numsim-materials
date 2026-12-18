@@ -217,17 +217,29 @@ json_reader_registry<JsonType> make_default_json_registry() {
   // the unknowns of a residual system (solvers/system.h): "seed" is a number or "history"
   reg.template add<std::vector<system_unknown>>([require_list](const JsonType& j, const std::string& key) -> std::any {
     std::vector<system_unknown> result;
-    require_list(j, key, {"name", "kind", "seed"});
+    require_list(j, key, {"name", "kind", "rank", "symmetry", "seed"});
     for (const auto& elem : j) {
       auto& u = result.emplace_back();
       u.name = adapter::template get<std::string>(adapter::at(elem, "name"));
-      const auto kind = adapter::template get<std::string>(adapter::at(elem, "kind"));
-      if (kind == "sym_tensor")
-        u.kind = unknown_kind::sym_tensor;
-      else if (kind == "sym_tensor4")
-        u.kind = unknown_kind::sym_tensor4;
-      else if (kind != "scalar")
-        throw std::runtime_error(key + ": unknown '" + u.name + "' has the kind '" + kind + "' (scalar, sym_tensor or sym_tensor4)");
+      if (adapter::contains(elem, "rank")) {
+        if (adapter::contains(elem, "kind")) throw std::runtime_error(key + ": use rank/symmetry or legacy kind");
+        auto const rank{adapter::template get<std::size_t>(adapter::at(elem, "rank"))};
+        auto const name{adapter::template get<std::string>(adapter::at(elem, "symmetry"))};
+        auto const symmetry{name == "none" ? tensor_symmetry::none : name == "minor" ? tensor_symmetry::minor :
+                            name == "major" ? tensor_symmetry::major : name == "minor_major" ? tensor_symmetry::minor_major :
+                            throw std::runtime_error(key + ": unknown tensor symmetry '" + name + "'")};
+        u.tensor = tensor_descriptor{rank, symmetry};
+        u.tensor->validate();
+      } else {
+        if (adapter::contains(elem, "symmetry")) throw std::runtime_error(key + ": symmetry requires rank");
+        const auto kind = adapter::template get<std::string>(adapter::at(elem, "kind"));
+        if (kind == "sym_tensor")
+          u.kind = unknown_kind::sym_tensor;
+        else if (kind == "sym_tensor4")
+          u.kind = unknown_kind::sym_tensor4;
+        else if (kind != "scalar")
+          throw std::runtime_error(key + ": unknown '" + u.name + "' has the kind '" + kind + "' (scalar, sym_tensor or sym_tensor4)");
+      }
       if (!adapter::contains(elem, "seed"))
         continue;
       const JsonType seed = adapter::at(elem, "seed");

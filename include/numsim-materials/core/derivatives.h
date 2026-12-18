@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 #include <tmech/tmech.h>
+#include "numsim-materials/core/tensor_space.h"
 #include "numsim-materials/core/history_property.h"
 #include "numsim-materials/core/input_types.h"
 #include "numsim-materials/core/property.h"
@@ -430,6 +431,27 @@ template <typename T>
 class read_probe {
 public:
   virtual ~read_probe() = default;
+  template <std::size_t Dim>
+  std::size_t width(tensor_space<T, Dim> const& space) const { return space.width(); }
+  template <std::size_t Dim>
+  T read_component(property_base& source, std::size_t k, tensor_space<T, Dim> const& space) const {
+    std::vector<T> full(space.size()), packed(space.width());
+    for (std::size_t i{0}; i < full.size(); ++i) full[i] = read_component(source, i, true);
+    space.pack(full.data(), packed.data());
+    return packed[k];
+  }
+  template <std::size_t Dim>
+  std::function<void()> perturb(property_base& source, std::size_t k, T h, tensor_space<T, Dim> const& space) const {
+    std::vector<T> packed(space.width()), full(space.size());
+    packed[k] = h;
+    space.unpack(packed.data(), full.data());
+    auto restore{perturb(source, 0, T{}, true)};
+    try {
+      for (std::size_t i{0}; i < full.size(); ++i) if (full[i] != T{}) (void)perturb(source, i, full[i], true);
+    } catch (...) { restore(); throw; }
+    return restore;
+  }
+
   /// Components of the read.
   virtual std::size_t width(bool full) const noexcept = 0;
   /// Component k of the read's value, held by `source`.
@@ -498,6 +520,34 @@ public:
   std::size_t cols(bool full = false) const noexcept { return full ? m_full_cols : m_cols; }
   /// The partial as its tmech value: the plans read it here.
   virtual void const* object() const noexcept = 0;
+  virtual T const* data() const noexcept = 0;
+  template <std::size_t Dim>
+  std::size_t rows(tensor_space<T, Dim> const& space) const { return space.width(); }
+  template <std::size_t Dim>
+  std::size_t cols(tensor_space<T, Dim> const& space) const { return space.width(); }
+  template <std::size_t Dim>
+  void pack(T* packed, tensor_space<T, Dim> const& out, tensor_space<T, Dim> const& in) const {
+    out.pack_derivative(in, data(), packed);
+  }
+  template <std::size_t Dim>
+  void pack_output(T* packed, tensor_space<T, Dim> const& out) const {
+    std::vector<T> full(out.size());
+    pack_output(full.data(), true);
+    out.pack(full.data(), packed);
+  }
+  template <std::size_t Dim>
+  T asymmetry(tensor_space<T, Dim> const& out, tensor_space<T, Dim> const& in) const {
+    std::vector<T> packed(out.width() * in.width()), projected(out.size() * in.size());
+    out.pack_derivative(in, data(), packed.data());
+    out.unpack_derivative(in, packed.data(), projected.data());
+    T error{}, norm{};
+    for (std::size_t i{0}; i < projected.size(); ++i) {
+      error += (data()[i] - projected[i]) * (data()[i] - projected[i]);
+      norm += data()[i] * data()[i];
+    }
+    return norm > T{} ? std::sqrt(error / norm) : T{};
+  }
+
   /// The partial as a rows(full_out) x cols(full_in) column-major block (pack_layout()).
   virtual void pack(T* block, bool full_out, bool full_in) const = 0;
   /// The partial of two symmetric values as a rows() x cols() column-major Mandel block.
@@ -537,6 +587,10 @@ public:
 
   partial_t<output_value, read_value, T, Dim> value{};
 
+  T const* data() const noexcept override {
+    if constexpr (std::is_arithmetic_v<decltype(value)>) return &value;
+    else return value.raw_data();
+  }
   using partial_block<T>::pack;
   void pack(T* block, bool full_out, bool full_in) const override {
     if constexpr (std::is_arithmetic_v<decltype(value)>)

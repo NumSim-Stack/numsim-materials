@@ -1,6 +1,8 @@
 #ifndef UNKNOWN_SPEC_H
 #define UNKNOWN_SPEC_H
 
+#include <optional>
+#include "numsim-materials/core/tensor_space.h"
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +43,11 @@ struct system_unknown {
   unknown_kind kind{unknown_kind::scalar};
   double seed{0};
   bool history{false};
+  std::optional<tensor_descriptor> tensor{};
+  tensor_descriptor descriptor() const {
+    return tensor.value_or(tensor_descriptor{kind == unknown_kind::scalar ? 0u : kind == unknown_kind::sym_tensor ? 2u : 4u,
+                                            kind == unknown_kind::scalar ? tensor_symmetry::none : tensor_symmetry::minor});
+  }
 };
 
 /// One equation of a residual system: the residual "material::property" and the unknown it is solved for.

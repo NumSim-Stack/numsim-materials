@@ -890,7 +890,7 @@ TEST(PartialDerivatives, APartialWithoutMinorSymmetryFailsTheFiniteDifferenceChe
   c.load(x0, s0);
   auto const mismatches{nm::check_partials(c.ctx, "n")};
   ASSERT_FALSE(mismatches.empty()) << "a Mandel comparison projects the partial onto its symmetric part";
-  EXPECT_TRUE(mismatches.front().contains("minor-symmetric")) << mismatches.front();
+  EXPECT_TRUE(mismatches.front().contains("declared symmetry")) << mismatches.front();
 }
 
 TEST(PartialDerivatives, TensorOfFourthOrderTensorOfFourthOrderTensor) {
@@ -1387,7 +1387,7 @@ TEST(UnsymmetricDerivatives, AnUndeclaredUnsymmetricOutputFailsTheFiniteDifferen
   c.ctx.finalize();
   c.load_F(F0);
   auto const mismatches{nm::check_partials(c.ctx, "inverse")};
-  EXPECT_TRUE(reports(mismatches, {"'inverse::y'", "not symmetric", "unsymmetric_output()"}))
+  EXPECT_TRUE(reports(mismatches, {"'inverse::y'", "declared rank-2 symmetry"}))
       << (mismatches.empty() ? std::string{"no mismatch"} : mismatches.front());
 }
 
@@ -1398,7 +1398,7 @@ TEST(UnsymmetricDerivatives, AnUndeclaredUnsymmetricReadFailsTheFiniteDifference
   c.ctx.finalize();
   c.load_F(F0);
   auto const mismatches{nm::check_partials(c.ctx, "w")};
-  EXPECT_TRUE(reports(mismatches, {"'w' reads 'inverse::y'", "not symmetric", "unsymmetric_output()"}))
+  EXPECT_TRUE(reports(mismatches, {"'w' reads 'inverse::y'", "declared rank-2 symmetry"}))
       << (mismatches.empty() ? std::string{"no mismatch"} : mismatches.front());
 }
 
