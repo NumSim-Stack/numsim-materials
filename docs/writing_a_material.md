@@ -63,25 +63,37 @@ private:
 
 Outputs created with `add_output` and `add_history_output` have no callback yet.
 
-A rank-2 or rank-4 output without minor symmetry, such as F, F⁻¹, P or dP/dF, must be declared in the constructor:
+A tensor's rank comes from its C++ type. Declare its symmetry separately when producing the output:
 
 ```cpp
-base::unsymmetric_output(m_P);
+base::output_symmetry(m_tangent, tensor_symmetry::minor_major);
 ```
 
-A tensor type cannot carry the kind: F and a strain are both `tmech::tensor<T, Dim, 2>`. Every material that produces
-such a value calls it, whether or not it declares partials:
-- a derivative with respect to it keeps all its entries: the seed is δik δjl, not ½(I ⊠ I + I ⊠̲ I);
-- the partials of its readers are checked in all its entries;
-- a residual system rejects it as an unknown or a residual.
+The choices for rank four are `none`, `minor` (symmetry within both index pairs), `major` (exchange of the pairs),
+and `minor_major`. They have 81, 36, 45, and 21 independent components in 3D (16, 9, 10, and 6 in 2D).
+Rank two accepts `none` or `minor` (ordinary matrix symmetry). Existing outputs default to `minor`;
+`unsymmetric_output(output)` remains shorthand for `output_symmetry(output, tensor_symmetry::none)`.
 
-A graph `system` unknown can be a `scalar`, `sym_tensor` (rank 2), or `sym_tensor4` (rank 4). Rank-4 unknowns and
-residuals use 36 minor-symmetric Mandel components in 3D (9 in 2D); major symmetry is not required. Supply a rank-8
-partial for a rank-4 residual with respect to a rank-4 unknown when using analytical Newton. `newton_fd` can instead
-form that Jacobian by finite differences. An output declared with `unsymmetric_output()` cannot be a system unknown or
-residual.
+The graph uses this declaration for derivative identities, system coordinates, and partial checking.
+`check_partials()` checks the declared symmetry and perturbs only directions in the read's tensor space.
+The producer declares symmetry once; readers inherit it through the property connection.
+For a 3D history without an explicit codec, declaring `none` or `major` selects full spatial storage to preserve
+all entries. Explicit history codecs remain authoritative; choose one that can represent the declared space.
 
-`check_partials()` reports every rank-2 or rank-4 output and read that is not (minor-)symmetric but not declared.
+Graph `system` unknowns accept separate rank and symmetry in JSON:
+
+```json
+{"name": "C", "rank": 4, "symmetry": "minor_major", "seed": "history"}
+```
+
+For scalars use `"rank": 0, "symmetry": "none"`. Legacy `kind` values `scalar`, `sym_tensor`, and `sym_tensor4`
+remain accepted; the tensor kinds mean minor symmetry. Do not combine `kind` with `rank` or `symmetry`.
+The residual producer must declare a compatible space; the system rejects unequal numbers of unknown and residual
+components at `finalize()`. Analytical Newton needs a rank-eight partial for a rank-four residual with respect to a
+rank-four unknown. `newton_fd` forms its Jacobian by differences along admissible directions.
+
+The solve uses orthonormal coordinates derived from the declared spaces. Major symmetry of an unknown restricts
+its admissible updates; it does not imply a symmetric Newton Jacobian. The Jacobian uses a general LU solve.
 
 ## 2. One callback per computation, with its reads
 

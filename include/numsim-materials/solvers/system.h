@@ -17,7 +17,7 @@ namespace numsim::materials {
 /// A residual system set up at run time (#218), "type": "system": its unknowns are outputs of this node, its
 /// residuals ("equations": [{"residual": "material::property", "for": unknown}]) outputs of any nodes reading them.
 /// update() solves it by "method" newton (J from the partials), newton_fd or picard (x -= R; without unknowns
-/// the group of converges()); an unknown's "kind" is scalar, sym_tensor or sym_tensor4 (minor-symmetric);
+/// the group of converges()); unknowns declare rank and symmetry (legacy scalar/sym_tensor/sym_tensor4 kinds remain valid);
 /// "seed": "history" starts an unknown from its value at the end of the last step.
 template <typename Traits>
 class residual_system final : public material_base<residual_system<Traits>, Traits> {
@@ -40,9 +40,9 @@ public:
     std::vector<input_wire_base const*> residuals;
     for (auto const& u : unknowns) {
       auto const& residual{std::ranges::find(equations, u.name, &system_equation::unknown)->residual};
-      if (u.kind == unknown_kind::scalar)
+      if (u.descriptor().rank == 0)
         outputs.push_back(add<value_type>(u, residual, residuals));
-      else if (u.kind == unknown_kind::sym_tensor)
+      else if (u.descriptor().rank == 2)
         outputs.push_back(add<tensor2>(u, residual, residuals));
       else
         outputs.push_back(add<tensor4>(u, residual, residuals));
@@ -83,9 +83,14 @@ private:
   template <typename V>
   void const* add(system_unknown const& u, std::string const& residual, std::vector<input_wire_base const*>& residuals) {
     residuals.push_back(&input<V>(residual));
-    if (u.history)
-      return &base::template add_history_output<V>(u.name);
-    return &base::template add_output<V>(u.name);
+    if (u.history) {
+      auto& output{base::template add_history_output<V>(u.name)};
+      if constexpr (!std::is_arithmetic_v<V>) base::output_symmetry(output, u.descriptor().symmetry);
+      return &output;
+    }
+    auto& output{base::template add_output<V>(u.name)};
+    if constexpr (!std::is_arithmetic_v<V>) base::output_symmetry(output, u.descriptor().symmetry);
+    return &output;
   }
 
   template <typename V>
@@ -124,11 +129,12 @@ private:
         fail("residual '" + e.residual + "' is for '" + e.unknown + "', which is not an unknown");
     }
     for (auto it{unknowns.begin()}; it != unknowns.end(); ++it) {
+      it->descriptor().validate();
       if (it->name.empty())
         fail("an unknown has an empty name");
       if (std::ranges::contains(unknowns.begin(), it, it->name, &system_unknown::name))
         fail("unknown '" + it->name + "' is declared twice");
-      if (it->kind != unknown_kind::scalar && it->seed != 0)
+      if (it->descriptor().rank != 0 && it->seed != 0)
         fail("unknown '" + it->name + "': the seed of a tensor is 0 or \"history\"");
       auto const count{std::ranges::count(equations, it->name, &system_equation::unknown)};
       if (count != 1)
