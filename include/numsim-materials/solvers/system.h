@@ -17,7 +17,8 @@ namespace numsim::materials {
 /// A residual system set up at run time (#218), "type": "system": its unknowns are outputs of this node, its
 /// residuals ("equations": [{"residual": "material::property", "for": unknown}]) outputs of any nodes reading them.
 /// update() solves it by "method" newton (J from the partials), newton_fd or picard (x -= R; without unknowns
-/// the group of converges()); "seed": "history" starts an unknown from its value at the end of the last step.
+/// the group of converges()); an unknown's "kind" is scalar, sym_tensor or sym_tensor4 (minor-symmetric);
+/// "seed": "history" starts an unknown from its value at the end of the last step.
 template <typename Traits>
 class residual_system final : public material_base<residual_system<Traits>, Traits> {
 public:
@@ -25,6 +26,7 @@ public:
   using value_type = typename base::value_type;
   using input_parameter_controller = typename base::input_parameter_controller;
   using tensor2 = tmech::tensor<value_type, base::Dim, 2>;
+  using tensor4 = tmech::tensor<value_type, base::Dim, 4>;
 
   template <typename... Args>
   explicit residual_system(Args&&... args)
@@ -40,8 +42,10 @@ public:
       auto const& residual{std::ranges::find(equations, u.name, &system_equation::unknown)->residual};
       if (u.kind == unknown_kind::scalar)
         outputs.push_back(add<value_type>(u, residual, residuals));
-      else
+      else if (u.kind == unknown_kind::sym_tensor)
         outputs.push_back(add<tensor2>(u, residual, residuals));
+      else
+        outputs.push_back(add<tensor4>(u, residual, residuals));
       seeds.push_back(static_cast<value_type>(u.seed));
       m_names.push_back(u.name);
     }
@@ -124,8 +128,8 @@ private:
         fail("an unknown has an empty name");
       if (std::ranges::contains(unknowns.begin(), it, it->name, &system_unknown::name))
         fail("unknown '" + it->name + "' is declared twice");
-      if (it->kind == unknown_kind::sym_tensor && it->seed != 0)
-        fail("unknown '" + it->name + "': the seed of a sym_tensor is 0 or \"history\"");
+      if (it->kind != unknown_kind::scalar && it->seed != 0)
+        fail("unknown '" + it->name + "': the seed of a tensor is 0 or \"history\"");
       auto const count{std::ranges::count(equations, it->name, &system_equation::unknown)};
       if (count != 1)
         fail("unknown '" + it->name + "' has " + std::to_string(count) + " equations, needs one");

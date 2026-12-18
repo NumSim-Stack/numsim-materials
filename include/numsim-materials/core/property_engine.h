@@ -854,23 +854,29 @@ private:
   using matrix = Eigen::Matrix<value_type, Eigen::Dynamic, Eigen::Dynamic>;
   using column_vector = Eigen::Matrix<value_type, Eigen::Dynamic, 1>;
   using tensor2 = tmech::tensor<value_type, Traits::Dim, 2>;
+  using tensor4 = tmech::tensor<value_type, Traits::Dim, 4>;
   using system_declaration = typename material_interface_type::system_declaration;
   struct system_stage;
-  /// A scalar or a symmetric tensor a system reads or writes, by address: properties keep theirs.
+  /// A scalar or a minor-symmetric tensor a system reads or writes, by address: properties keep theirs.
   struct value_ref {
     value_type* scalar{nullptr};
     tensor2* tensor{nullptr};
+    tensor4* fourth{nullptr};
     void pack(value_type* out) const {
       if (scalar)
         *out = *scalar;
-      else
+      else if (tensor)
         derivatives::pack<Traits::Dim, 2>(*tensor, out);
+      else
+        derivatives::pack<Traits::Dim, 4>(*fourth, out);
     }
     void unpack(value_type const* in) const {
       if (scalar)
         *scalar = *in;
-      else
+      else if (tensor)
         derivatives::unpack<Traits::Dim, 2>(in, *tensor);
+      else
+        derivatives::unpack<Traits::Dim, 4>(in, *fourth);
     }
   };
 
@@ -996,7 +1002,7 @@ private:
 
   /// Packs d out / d in, given in full notation, into the Mandel block of `m` at (row, col): the boundary to an LU.
   static void pack_block(matrix& m, Eigen::Index row, Eigen::Index col, std::size_t out_rank, std::size_t in_rank, value_type const* d) {
-    std::array<value_type, derivatives::width<Traits::Dim>(2) * derivatives::width<Traits::Dim>(4)> packed;
+    std::array<value_type, derivatives::width<Traits::Dim>(4) * derivatives::width<Traits::Dim>(4)> packed;
     auto const rows{static_cast<Eigen::Index>(derivatives::width<Traits::Dim>(out_rank))};
     auto const cols{static_cast<Eigen::Index>(derivatives::width<Traits::Dim>(in_rank))};
     derivatives::pack_full<Traits::Dim>(out_rank, in_rank, d, packed.data());
@@ -1058,7 +1064,7 @@ private:
       s.residual_values[i].pack(R.data() + s.rows[i]);
   }
 
-  /// The value of `prop` (rank 0 or 2) by address, resolved once; `old`: a history property's old value.
+  /// The value of `prop` (rank 0, 2 or 4) by address, resolved once; `old`: a history property's old value.
   static value_ref value_of(property_base& prop, std::size_t rank, bool old) {
     auto const value{[&]<typename V>(std::type_identity<V>) -> V& {
       if (old)
@@ -1066,8 +1072,10 @@ private:
       return derivatives::value_in<V>(prop);
     }};
     if (rank == 0)
-      return {&value(std::type_identity<value_type>{}), nullptr};
-    return {nullptr, &value(std::type_identity<tensor2>{})};
+      return {&value(std::type_identity<value_type>{}), nullptr, nullptr};
+    if (rank == 2)
+      return {nullptr, &value(std::type_identity<tensor2>{}), nullptr};
+    return {nullptr, nullptr, &value(std::type_identity<tensor4>{})};
   }
 
   /// The outputs declared unsymmetric_output(): a seed of one takes the full identity, a system refuses one.
@@ -1086,11 +1094,11 @@ private:
     s->name = d.own_residual ? prop_key(d.own_residual->traits().id) : mat.name();
     auto const rank{[&](property_base* prop) {
       auto const r{derivatives::property_rank<value_type, Traits::Dim>(*prop)};
-      if (!r || *r > 2)
-        throw std::logic_error(describe(*s) + ": '" + prop_key(prop->traits().id) + "' is neither a scalar nor a symmetric tensor");
+      if (!r || *r > 4)
+        throw std::logic_error(describe(*s) + ": '" + prop_key(prop->traits().id) + "' is neither a scalar nor a symmetric rank-2 or rank-4 tensor");
       if (m_unsymmetric.contains(prop))
         throw std::logic_error(describe(*s) + ": '" + prop_key(prop->traits().id) +
-                               "' is declared unsymmetric_output(); a system solves for scalars and symmetric tensors only");
+                               "' is declared unsymmetric_output(); a system solves for scalars and symmetric rank-2 or rank-4 tensors only");
       return *r;
     }};
     for (auto const* unknown : d.unknowns) {

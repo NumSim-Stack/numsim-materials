@@ -153,6 +153,7 @@ add_numsim_test(test_elastic_strain test_elastic_strain.cpp)
 add_numsim_test(test_material_point test_material_point.cpp)
 add_numsim_test(test_iteration_groups test_iteration_groups.cpp)
 add_numsim_test(test_residual_system test_residual_system.cpp)
+add_numsim_test(test_system_tensor4 test_system_tensor4.cpp)
 add_numsim_test(test_system_plasticity test_system_plasticity.cpp)
 add_numsim_test(test_engine_lock_in test_engine_lock_in.cpp)
 # The parts of plugin loading that need no plugin, each tested in one process.
