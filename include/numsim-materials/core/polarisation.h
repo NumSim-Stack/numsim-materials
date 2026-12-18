@@ -94,9 +94,30 @@ std::pair<std::array<tmech::tensor<T, 3, 1>, 3>, std::array<std::size_t, 3>> fra
   return {e, idx};
 }
 
+/// Only axis ratios enter the rule. Keep one infinite cylinder axis and reject ratios too narrow
+/// to resolve when forming polar angles in floating point.
+template <typename T>
+std::array<T, 3> normalised_axes(std::array<T, 3> a, std::array<std::size_t, 3> const &idx) {
+  T const scale{a[std::isinf(a[idx[0]]) ? idx[1] : idx[0]]};
+  for (auto &axis : a)
+    if (std::isfinite(axis)) {
+      axis /= scale;
+      if (axis < 64 * std::numeric_limits<T>::epsilon())
+        throw std::invalid_argument("polarisation: semi-axis ratio is too small to resolve");
+    }
+  return a;
+}
+
 /// Infinite cylinder: (1 / 2 pi) int a_q a_r / (a_q^2 cos^2 + a_r^2 sin^2) Gamma dphi across the axis, n points.
 template <typename T>
 std::vector<node<T>> cylinder(T aq, T ar, tmech::tensor<T, 3, 1> const &eq, tmech::tensor<T, 3, 1> const &er, std::size_t n) {
+  if (!(std::isfinite(aq) && std::isfinite(ar) && aq > 0 && ar > 0))
+    throw std::invalid_argument("polarisation: cylinder semi-axes must be finite and positive");
+  T const scale{std::max(aq, ar)};
+  aq /= scale;
+  ar /= scale;
+  if (std::min(aq, ar) < 64 * std::numeric_limits<T>::epsilon())
+    throw std::invalid_argument("polarisation: semi-axis ratio is too small to resolve");
   T const stretch{std::sqrt(aq / ar)};
   std::vector<node<T>> rule;
   for (std::size_t m{0}; m < n; ++m) {
@@ -114,28 +135,29 @@ template <typename T>
   if (order < 2)
     throw std::invalid_argument("polarisation: the quadrature order must be at least two");
   auto const [e, idx]{frame(a, R)};
+  auto const axes{normalised_axes(a, idx)};
   std::size_t const azimuth{4 * order};
   if (std::isinf(a[idx[0]]))
-    return cylinder(a[idx[1]], a[idx[2]], e[idx[1]], e[idx[2]], azimuth);
+    return cylinder(axes[idx[1]], axes[idx[2]], e[idx[1]], e[idx[2]], azimuth);
   std::vector<node<T>> rule;
-  T const a_max{a[idx[0]]}, a_mid{a[idx[1]]}, a_min{a[idx[2]]};
+  T const a_max{axes[idx[0]]}, a_mid{axes[idx[1]]}, a_min{axes[idx[2]]};
   bool const prolate{a_mid / a_min <= a_max / a_mid}; // peak on the equator of the longest axis, else at the shortest pole
   std::size_t const p{prolate ? idx[0] : idx[2]}, q{prolate ? idx[1] : idx[0]}, r{prolate ? idx[2] : idx[1]};
-  T const stretch{std::sqrt(a[q] / a[r])}, scale{a_min / a_max};
+  T const stretch{std::sqrt(axes[q] / axes[r])}, scale{a_min / a_max};
 
   std::vector<T> edges{0}; // distances from the peak, doubling from the peak's width
   for (T x{scale}; x < pi / 4; x *= 2)
     edges.push_back(x);
   edges.push_back(pi / 2);
   auto const gl{gauss_legendre<T>(order)};
-  T const det{a[0] * a[1] * a[2]};
+  T const det{axes[0] * axes[1] * axes[2]};
   for (std::size_t k{0}; k + 1 < edges.size(); ++k)
     for (auto const &[t, wt] : gl) {
       T const half{(edges[k + 1] - edges[k]) / 2}, tau{edges[k] + half * (1 + t)};
       T const theta{prolate ? pi / 2 - tau : tau}, ct{std::cos(theta)}, st{std::sin(theta)};
       for (std::size_t m{0}; m < azimuth; ++m) {
         auto const [cp, sp, dphi]{azimuth_point(m, azimuth, stretch)};
-        T const Axi{std::sqrt(a[p] * a[p] * ct * ct + st * st * (a[q] * a[q] * cp * cp + a[r] * a[r] * sp * sp))};
+        T const Axi{std::sqrt(axes[p] * axes[p] * ct * ct + st * st * (axes[q] * axes[q] * cp * cp + axes[r] * axes[r] * sp * sp))};
         T const w{det / (Axi * Axi * Axi) * st * half * wt * dphi / (2 * pi)}; // the upper hemisphere twice
         rule.push_back({tmech::tensor<T, 3, 1>{ct * e[p] + st * (cp * e[q] + sp * e[r])}, w});
       }
@@ -149,36 +171,40 @@ template <typename T>
 [[nodiscard]] std::vector<node<T>> lebedev(std::array<T, 3> const &a, tmech::tensor<T, 3, 2> const &R, std::size_t degree) {
   auto const nodes{numsim::materials::lebedev::rule(degree)};
   auto const [e, idx]{frame(a, R)};
+  auto const axes{normalised_axes(a, idx)};
   if (std::isinf(a[idx[0]]))
-    return cylinder(a[idx[1]], a[idx[2]], e[idx[1]], e[idx[2]], std::max<std::size_t>(degree + 1, 48));
+    return cylinder(axes[idx[1]], axes[idx[2]], e[idx[1]], e[idx[2]], std::max<std::size_t>(degree + 1, 48));
   constexpr T zero{1e-12};
+  T const smallest{axes[idx[2]]};
   std::vector<node<T>> rule;
   for (auto const &q : nodes) {
     T const u[3]{T(q.x), T(q.y), T(q.z)};
     if (!(u[2] > zero || (u[2] > -zero && (u[1] > zero || (u[1] > -zero && u[0] > 0)))))
       continue; // the partner -u carries the same weight
-    tmech::tensor<T, 3, 1> xi{u[0] / a[0] * e[0] + u[1] / a[1] * e[1] + u[2] / a[2] * e[2]};
+    tmech::tensor<T, 3, 1> xi{u[0] * (smallest / axes[0]) * e[0] + u[1] * (smallest / axes[1]) * e[1] + u[2] * (smallest / axes[2]) * e[2]};
     rule.push_back({tmech::tensor<T, 3, 1>{xi / tmech::norm(xi)}, 2 * T(q.w)});
   }
   return rule;
 }
 
-enum class quadrature { legendre, lebedev };
+enum class quadrature { automatic, legendre, lebedev };
 
 /// The scheme and its order: Gauss points per panel (legendre) or the Lebedev degree.
 struct scheme {
-  quadrature kind{quadrature::legendre};
+  quadrature kind{quadrature::automatic};
   std::size_t order{12};
 };
 
-/// The largest Lebedev table: the sphere's rule under legendre, whose pole would single out an axis.
+/// The largest Lebedev table: the automatic sphere rule, whose Legendre pole would single out an axis.
 inline constexpr std::size_t sphere_degree{77};
 
 template <typename T>
 [[nodiscard]] std::vector<node<T>> rule(std::array<T, 3> const &a, tmech::tensor<T, 3, 2> const &R, scheme const &s) {
   if (s.kind == quadrature::lebedev)
     return lebedev<T>(a, R, s.order);
-  return a[0] == a[1] && a[1] == a[2] ? lebedev<T>(a, R, sphere_degree) : legendre<T>(a, R, s.order);
+  if (s.kind == quadrature::automatic && a[0] == a[1] && a[1] == a[2])
+    return lebedev<T>(a, R, sphere_degree);
+  return legendre<T>(a, R, s.order);
 }
 
 } // namespace numsim::materials::polarisation

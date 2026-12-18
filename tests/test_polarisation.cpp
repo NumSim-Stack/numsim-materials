@@ -41,6 +41,7 @@ tensor2 identity() { return tensor2{tmech::eye<T, 3, 2>()}; }
 tensor4 hill(std::vector<pol::node<T>> const &rule, tensor4 const &C) { return pol::hill<T>(rule, C); }
 
 pol::scheme gl(std::size_t order) { return {pol::quadrature::legendre, order}; }
+pol::scheme automatic(std::size_t order = 12) { return {pol::quadrature::automatic, order}; }
 pol::scheme leb(std::size_t degree) { return {pol::quadrature::lebedev, degree}; }
 
 std::unique_ptr<mf::shape<policy>> make_shape(std::string type, PH p = {}) {
@@ -111,6 +112,29 @@ TEST(Polarisation, AnEllipticCylinderIsTheClosedForm) {
   tensor4 const C{nm::isotropic_stiffness<T, 3>(nm::bulk_modulus(T{1}, nu), nm::shear_modulus(T{1}, nu))};
   tensor4 const S{tmech::dcontract(hill(pol::legendre<T>({2, inf, 0.5}, identity(), 12), C), C)};
   EXPECT_LT(relative(S, nm::eshelby::ellipsoid(nu, T{2}, inf, T{0.5})), 1e-10);
+}
+
+TEST(Polarisation, CommonAxisScaleDoesNotChangeTheRule) {
+  auto const compare = [](auto const &first, auto const &second) {
+    ASSERT_EQ(first.size(), second.size());
+    for (std::size_t i{0}; i < first.size(); ++i) {
+      EXPECT_LT(relative(first[i].xi, second[i].xi), 1e-13);
+      EXPECT_NEAR(first[i].weight, second[i].weight, 1e-13);
+      EXPECT_TRUE(std::isfinite(second[i].weight));
+    }
+  };
+  for (auto const scale : {1e-200, 1e200}) {
+    compare(pol::legendre<T>({4, 2, 1}, identity(), 12), pol::legendre<T>({4 * scale, 2 * scale, scale}, identity(), 12));
+    compare(pol::lebedev<T>({4, 2, 1}, identity(), 77), pol::lebedev<T>({4 * scale, 2 * scale, scale}, identity(), 77));
+    compare(pol::legendre<T>({inf, 2, 1}, identity(), 12), pol::legendre<T>({inf, 2 * scale, scale}, identity(), 12));
+    compare(pol::lebedev<T>({inf, 2, 1}, identity(), 41), pol::lebedev<T>({inf, 2 * scale, scale}, identity(), 41));
+  }
+}
+
+TEST(Polarisation, UnresolvableAxisRatioThrows) {
+  EXPECT_THROW((void)pol::legendre<T>({1e300, 1, 1e-300}, identity(), 12), std::invalid_argument);
+  EXPECT_THROW((void)pol::lebedev<T>({1e300, 1, 1e-300}, identity(), 77), std::invalid_argument);
+  EXPECT_THROW((void)pol::legendre<T>({inf, 1e300, 1e-300}, identity(), 12), std::invalid_argument);
 }
 
 /// Independent reference: midpoint rule in z = cos(theta) about the global x3 axis (Richardson-extrapolated),
@@ -189,8 +213,21 @@ TEST(Polarisation, MatchesAnIndependentIntegrationForATiltedEllipsoid) {
 TEST(Polarisation, ASphereIsAccurateInATiltedMedium) {
   auto const sphere{make_shape("sphere")};
   tensor4 const C{fibre_medium()}, reference{brute_force_hill({1, 1, 1}, identity(), C, 400, 128)};
-  EXPECT_LT(relative(hill(sphere->polarisation_rule(gl(12)), C), reference), 1e-7);
-  EXPECT_LT(relative(hill(sphere->polarisation_rule(gl(12)), nm::rotate(C, tilt())), nm::rotate(reference, tilt())), 1e-7);
+  EXPECT_LT(relative(hill(sphere->polarisation_rule(automatic()), C), reference), 1e-7);
+  EXPECT_LT(relative(hill(sphere->polarisation_rule(automatic()), nm::rotate(C, tilt())), nm::rotate(reference, tilt())), 1e-7);
+}
+
+TEST(Polarisation, ExplicitLegendreOrderControlsASphere) {
+  auto const sphere{make_shape("sphere")};
+  EXPECT_EQ(sphere->polarisation_rule(automatic()).size(), nm::lebedev::rule(pol::sphere_degree).size() / 2);
+  EXPECT_EQ(sphere->polarisation_rule(gl(12)).size(), 12u * 48u);
+  EXPECT_EQ(sphere->polarisation_rule(gl(24)).size(), 24u * 96u);
+  tensor4 const C{nm::rotate(fibre_medium(), tilt())};
+  tensor4 const reference{brute_force_hill({1, 1, 1}, identity(), C, 400, 128)};
+  T const coarse{relative(hill(sphere->polarisation_rule(gl(24)), C), reference)};
+  T const fine{relative(hill(sphere->polarisation_rule(gl(48)), C), reference)};
+  EXPECT_LT(fine, coarse);
+  EXPECT_LT(fine, 1e-7);
 }
 
 // spheroids tilted against the fibre medium: the error falls with the order (the medium's anisotropy limits the rate)

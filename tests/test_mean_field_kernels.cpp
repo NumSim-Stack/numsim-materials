@@ -339,6 +339,7 @@ TEST(MeanFieldKernels, SelfConsistentQuadratureIsValidated) {
     FAIL() << "an unknown quadrature was accepted";
   } catch (std::invalid_argument const &e) {
     std::string const what{e.what()};
+    EXPECT_NE(what.find("auto"), std::string::npos) << what;
     EXPECT_NE(what.find("legendre"), std::string::npos) << what;
     EXPECT_NE(what.find("lebedev"), std::string::npos) << what;
   }

@@ -107,7 +107,7 @@ until ‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance` — and evaluates th
 
 ```json
 {"type": "mean_field_composite_global", "name": "sc", "phases": ["matrix", "spheres"],
- "kernel": {"type": "self_consistent", "reference": "anisotropic", "quadrature": "legendre", "quadrature_order": 12,
+ "kernel": {"type": "self_consistent", "reference": "anisotropic", "quadrature": "auto", "quadrature_order": 12,
             "relaxation": 0.5, "tolerance": 1e-10, "max_iterations": 100,
             "shapes": {"matrix": {"type": "sphere"}, "spheres": {"type": "spheroid", "aspect_ratio": 3, "direction": [1, 0, 0]}}}}
 ```
@@ -125,9 +125,11 @@ graph** (§5).
   in the shape's frame. The integral is a quadrature of directions fixed by the shape (`core/polarisation.h`):
   Gauss–Legendre in the polar angle on panels graded towards the peak of the weight, so elongated and flat
   spheroids stay accurate, and the trapezoid rule in the azimuth; an infinite cylinder is the line integral over
-  the circle across its axis. `quadrature_order` is the number of Gauss points per panel (4× that in the
-  azimuth), 2 to 64. A sphere (all semi-axes equal) takes Lebedev degree 77 instead, whatever the order: the
-  product rule's pole is an axis of the shape frame, and for a sphere that axis has no relation to the medium.
+  the circle across its axis. `"quadrature": "auto"` is the default: it uses Legendre for non-spheres and Lebedev
+  degree 77 for spheres, whose shape frame has no preferred axis. Explicit `"quadrature": "legendre"` uses the
+  requested `quadrature_order` for every shape, including spheres. The order is the number of Gauss points per
+  panel (4× that in the azimuth), 2 to 64. Use a higher explicit Legendre order to check sphere accuracy in a
+  strongly anisotropic medium.
   In an isotropic medium the default reproduces the closed-form Eshelby tensors to 1e-10 for spheres,
   cylinders, spheroids of aspect ratio 0.01 to 1000 and moderately triaxial ellipsoids.
   In an anisotropic medium the accuracy depends on how the shape lies in it. Relative error in ℙ in a
@@ -143,7 +145,8 @@ graph** (§5).
   | oblate 0.1 | 1e-6 / 3e-5 | 1e-8 / 2e-6 | 1e-13 / 2e-10 | 1e-2 / 3e-3 | 5e-3 / 9e-4 | 2e-3 / 2e-4 |
   | ellipsoid 10 : 3 : 1 | 3e-8 / 6e-6 | 9e-13 / 2e-7 | 1e-13 / 2e-11 | 1e-4 / 4e-4 | 4e-6 / 1e-4 | 1e-6 / 1e-5 |
 
-  The sphere row is the rule a sphere gets (the `legendre` columns do not apply). The effective stiffness is
+  The sphere row reports Lebedev choices, including the automatic degree 77 rule; explicit Legendre sphere
+  results are not tabulated. The effective stiffness is
   much less sensitive than ℙ, and it is rotation covariant: rotating the microstructure rotates the converged ℂ
   to round-off.
   `"quadrature": "lebedev"` switches to Lebedev nodes u mapped to ξ = A⁻¹u / |A⁻¹u|, which absorbs the weight
@@ -151,6 +154,9 @@ graph** (§5).
   (3 … 77, default 41); an infinite axis uses the line rule with at least 48 points. It pays for spheres and
   near-spherical shapes. For elongated and flat shapes the nodes miss the weight's peak region and it converges
   slowly (see the table); keep `legendre` there.
+  The axes are normalized before either rule is built: a common size change has no effect. Axis ratios too
+  narrow to resolve in floating point are rejected. Compare results at increasing quadrature orders to assess
+  integration accuracy; the fixed point `tolerance` alone does not measure it.
 - `isotropised`: one isotropic comparison medium ℂ₀ = iso(ℂ) for both the closed-form Sᵣ(ν₀) and the reference
   stiffness, Tᵣ = (I + Sᵣ : ℂ₀⁻¹ : (ℂᵣ − ℂ₀))⁻¹. Cheaper, exact for spheres in an isotropic composite and an
   approximation otherwise.
