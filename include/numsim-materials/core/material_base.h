@@ -2,6 +2,7 @@
 #define MATERIAL_BASE_H
 
 #include <algorithm>
+#include <functional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -265,6 +266,16 @@ protected:
   /// ranges of such pointers, none with a callback of its own.
   template <typename... Outputs>
   auto add_callback(void (Derived::*callback)(), Outputs const&... outputs) {
+    if (!callback)
+      throw std::logic_error("add_callback(): material '" + base::m_name + "' bound a null callback");
+    Derived& obj{static_cast<Derived&>(*this)};
+    return add_callback(std::function<void()>{[&obj, callback] { (obj.*callback)(); }}, outputs...);
+  }
+
+  /// A callable may capture a phase index by value to bind separate per-phase callbacks. Captured
+  /// references must outlive the material's properties, just as for the member-function overload.
+  template <typename... Outputs>
+  auto add_callback(std::function<void()> callback, Outputs const&... outputs) {
     callback_handle<(detail::verifiable<detail::output_t<Outputs>> && ...)> handle{*this};
     if (!callback)
       throw std::logic_error("add_callback(): material '" + base::m_name + "' bound a null callback");
@@ -275,7 +286,8 @@ protected:
         bound != handle.m_outputs.end())
       throw std::logic_error("add_callback(): '" + base::m_name + "::" + base::output_name(*bound) +
                              "' has a callback or a writer already");
-    bind_callback(base::output_name(handle.m_outputs.front()), callback);
+    auto const property{base::m_property_handler.find(base::m_name, base::output_name(handle.m_outputs.front()))};
+    (*property)->traits().update = std::move(callback);
     for (auto const* output : handle.m_outputs | std::views::drop(1))
       base::declare_written_by(output, handle.m_outputs.front());
     return handle;

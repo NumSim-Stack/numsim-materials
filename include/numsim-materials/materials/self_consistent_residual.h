@@ -75,13 +75,11 @@ public:
     auto p = base::add_callback(&self_consistent_residual::polarisation, m_P).reads(m_B);
     for (auto out : m_P)
       p.partials(*out, m_B);
-    auto t = base::add_callback(&self_consistent_residual::dilute, m_T).reads(m_B, m_P, m_phase);
-    for (auto out : m_T)
-      t.partials(*out, m_B, m_P, m_phase);
+    for (std::size_t r = 0; r < m_T.size(); ++r)
+      base::add_callback([this, r] { dilute(r); }, *m_T[r]).reads(m_B, *m_P[r], *m_phase[r]).partials(*m_T[r], m_B, *m_P[r], *m_phase[r]);
     base::add_callback(&self_consistent_residual::normalize, m_N).reads(m_T, m_fraction).partials(m_N, m_T, m_fraction);
-    auto a_cb = base::add_callback(&self_consistent_residual::concentrations, m_A).reads(m_T, m_N);
-    for (auto out : m_A)
-      a_cb.partials(*out, m_T, m_N);
+    for (std::size_t r = 0; r < m_A.size(); ++r)
+      base::add_callback([this, r] { concentration(r); }, *m_A[r]).reads(*m_T[r], m_N).partials(*m_A[r], *m_T[r], m_N);
     base::add_callback(&self_consistent_residual::residual, m_R)
         .reads(m_C, m_phase, m_fraction, m_A)
         .partials(m_R, m_C, m_phase, m_fraction, m_A);
@@ -164,20 +162,16 @@ private:
         *m_P[r] = polarisation::hill<T>(m_rules[r], m_B);
     }
   }
-  void dilute() {
-    for (std::size_t r = 0; r < m_T.size(); ++r) {
-      tensor4 const D = m_phase[r]->get() - m_B;
-      auto &Tr = *m_T[r];
-      Tr = tmech::inv(tensor4{sym_identity<T, 3>() + product(*m_P[r], D)});
-      if (!base::want_partials())
-        continue;
-      auto const sandwich = [&](tensor4 const &H) { return product(product(Tr, H), Tr); };
-      base::partial(Tr, m_B) = differential([&](tensor4 const &H) { return sandwich(product(*m_P[r], H)); });
-      for (std::size_t s = 0; s < m_T.size(); ++s) {
-        base::partial(Tr, *m_P[s]) = s == r ? differential([&](tensor4 const &H) { return tensor4{-sandwich(product(H, D))}; }) : tensor8{};
-        base::partial(Tr, *m_phase[s]) = s == r ? tensor8{-base::partial(Tr, m_B)} : tensor8{};
-      }
-    }
+  void dilute(std::size_t r) {
+    tensor4 const D = m_phase[r]->get() - m_B;
+    auto &Tr = *m_T[r];
+    Tr = tmech::inv(tensor4{sym_identity<T, 3>() + product(*m_P[r], D)});
+    if (!base::want_partials())
+      return;
+    auto const sandwich = [&](tensor4 const &H) { return product(product(Tr, H), Tr); };
+    base::partial(Tr, m_B) = differential([&](tensor4 const &H) { return sandwich(product(*m_P[r], H)); });
+    base::partial(Tr, *m_P[r]) = differential([&](tensor4 const &H) { return tensor4{-sandwich(product(H, D))}; });
+    base::partial(Tr, *m_phase[r]) = -base::partial(Tr, m_B);
   }
   void normalize() {
     tensor4 M;
@@ -192,15 +186,12 @@ private:
       base::partial(m_N, *m_fraction[r]) = -product(product(m_N, *m_T[r]), m_N);
     }
   }
-  void concentrations() {
-    for (std::size_t r = 0; r < m_A.size(); ++r) {
-      *m_A[r] = product(*m_T[r], m_N);
-      if (!base::want_partials())
-        continue;
-      base::partial(*m_A[r], m_N) = differential([&](tensor4 const &H) { return product(*m_T[r], H); });
-      for (std::size_t s = 0; s < m_T.size(); ++s)
-        base::partial(*m_A[r], *m_T[s]) = s == r ? differential([&](tensor4 const &H) { return product(H, m_N); }) : tensor8{};
-    }
+  void concentration(std::size_t r) {
+    *m_A[r] = product(*m_T[r], m_N);
+    if (!base::want_partials())
+      return;
+    base::partial(*m_A[r], m_N) = differential([&](tensor4 const &H) { return product(*m_T[r], H); });
+    base::partial(*m_A[r], *m_T[r]) = differential([&](tensor4 const &H) { return product(H, m_N); });
   }
   void residual() {
     m_R = m_C;

@@ -1,3 +1,4 @@
+#include "numsim-materials/materials/phase.h"
 #include "numsim-materials/materials/self_consistent_residual.h"
 #include "numsim-materials/mean_field/kernel_registry.h"
 #include "numsim-materials/solvers/system.h"
@@ -58,12 +59,17 @@ struct solution {
   int iterations;
 };
 solution solve(std::string method, std::string reference, double load = 1, bool compare = false, int max_iter = 30,
-               double fraction_load = 0) {
+               double fraction_load = 0, bool relays = true) {
   nm::material_context<policy> ctx;
   nm::test::constant(ctx, "load", load);
   nm::test::constant(ctx, "fraction_load", fraction_load);
-  nm::test::add<scs_phase>(ctx, "matrix", {{"K", 3.0}, {"G", 1.0}, {"fraction", 0.7}});
-  nm::test::add<scs_phase>(ctx, "inclusion", {{"K", 30.0}, {"G", 12.0}, {"fraction", 0.3}});
+  nm::test::add<scs_phase>(ctx, relays ? "matrix_source" : "matrix", {{"K", 3.0}, {"G", 1.0}, {"fraction", 0.7}});
+  nm::test::add<scs_phase>(ctx, relays ? "inclusion_source" : "inclusion", {{"K", 30.0}, {"G", 12.0}, {"fraction", 0.3}});
+  if (relays)
+    for (auto name : {std::string{"matrix"}, std::string{"inclusion"}})
+      nm::test::add<nm::phase<policy>>(
+          ctx, name,
+          {{"tangent_source", name + "_source"}, {"fraction_source", name + "_source"}, {"fraction_property", "volume_fraction"}});
   std::map<std::string, spec> shapes{{"matrix", {"sphere", {}}}, {"inclusion", {"cylinder", {}}}};
   nm::test::add<nm::self_consistent_residual<policy>>(ctx, "scs",
                                                       {{"phases", std::vector<std::string>{"matrix", "inclusion"}},
@@ -113,6 +119,10 @@ solution solve(std::string method, std::string reference, double load = 1, bool 
 TEST(SelfConsistentSystem, NewtonAndImplicitDerivative) {
   for (auto reference : {"anisotropic", "isotropised"}) {
     auto a = solve("newton", reference, 1, true);
+    auto direct = solve("newton", reference, 1, false, 30, 0, false);
+    EXPECT_LT(relative(a.C, direct.C), 1e-12);
+    EXPECT_LT(relative(a.derivative, direct.derivative), 1e-12);
+    EXPECT_LT(relative(a.fraction_derivative, direct.fraction_derivative), 1e-12);
     auto fd = solve("newton_fd", reference);
     EXPECT_LT(relative(a.C, fd.C), 1e-9);
     EXPECT_LT(a.iterations, 10);
@@ -125,4 +135,27 @@ TEST(SelfConsistentSystem, NewtonAndImplicitDerivative) {
   }
 }
 TEST(SelfConsistentSystem, IterationLimitIsReported) { EXPECT_THROW(solve("newton", "anisotropic", 1, false, 1), nm::cutback_error); }
+TEST(SelfConsistentSystem, PartialStorageScalesLinearlyWithPhaseCount) {
+  for (std::size_t count : {2u, 20u}) {
+    nm::material_context<policy> ctx;
+    std::vector<std::string> phases;
+    std::map<std::string, spec> shapes;
+    for (std::size_t r = 0; r < count; ++r) {
+      phases.push_back("phase_" + std::to_string(r));
+      shapes.emplace(phases.back(), spec{"sphere", {}});
+    }
+    auto &material = nm::test::add<nm::self_consistent_residual<policy>>(ctx, "scs",
+                                                                         {{"phases", phases},
+                                                                          {"shapes", shapes},
+                                                                          {"unknown_source", "solver::correction"},
+                                                                          {"quadrature", "lebedev"},
+                                                                          {"lebedev_degree", 3}});
+    std::size_t rank8 = 0;
+    for (auto const &partial : material.partials())
+      if (partial.block->out_rank() == 4 && partial.block->in_rank() == 4)
+        ++rank8;
+    // Permit a few extra local blocks, but reject dense cross-phase zero allocations.
+    EXPECT_LE(rank8, 12 * count + 5);
+  }
+}
 } // namespace

@@ -224,16 +224,23 @@ The local partial maps in the implementation are:
 | `trial()` / $C=C_V+sU$ | $U$, $C_r$, $c_r$ | $sH_U$; $c_rH_r$; $C_r\eta_r$ |
 | `reference()` / $B$ | $C$ | $L_B[H]$ |
 | `polarisation()` / $P_r$ | $B$ | $L_{P_r}[H_B]$ |
-| `dilute()` / $T_r$ | $B$ | $+T_r:P_r:H_B:T_r$ |
-| `dilute()` / $T_r$ | $P_r$ | $-T_r:H_P:D_r:T_r$ |
-| `dilute()` / $T_r$ | $C_r$ | $-T_r:P_r:H_r:T_r$ |
+| `dilute(r)` / $T_r$ | $B$ | $+T_r:P_r:H_B:T_r$ |
+| `dilute(r)` / $T_r$ | $P_r$ | $-T_r:H_P:D_r:T_r$ |
+| `dilute(r)` / $T_r$ | $C_r$ | $-T_r:P_r:H_r:T_r$ |
 | `normalize()` / $N$ | $T_r$ | $-c_rN:H_T:N$ |
 | `normalize()` / $N$ | $c_r$ | $-N:T_r:N\,\eta_r$ |
-| `concentrations()` / $A_r$ | $T_r$, $N$ | $H_T:N$; $T_r:H_N$ |
+| `concentration(r)` / $A_r$ | $T_r$, $N$ | $H_T:N$; $T_r:H_N$ |
 | `residual()` / $\widehat R$ | $C$ | $H/s$ |
 | `residual()` / $\widehat R$ | $C_r$, $A_r$, $c_r$ | $-c_rH_r:A_r/s$; $-c_rC_r:H_A/s$; $-(C_r:A_r)\eta_r/s$ |
 
 Here $s>0$ is fixed, $C_V=\sum_r c_rC_r$, and $\eta_r$ is a scalar fraction perturbation. Cross-phase local partials of $T_r$ and $A_r$ are zero when the other immediate reads are held fixed. Cross-phase **total** derivatives are generally nonzero because the phases share $B$ and $N$.
+
+The implementation binds separate indexed callbacks for each $T_r$ and $A_r$. Their immediate reads
+contain only that phase's inputs and the shared reference/normalization. Consequently, it allocates no
+rank-eight blocks for identically zero cross-phase local partials: local partial storage grows as $O(n)$.
+Global phase tangent and fraction relays declare identity partials, allowing sensitivities to propagate
+through the standard `phase` material to upstream modulus and fraction producers. Local tangent relays
+retain their previous-pass Picard semantics and do not provide this analytical tangent derivative.
 
 For a node $y=f(z_1,\ldots,z_m)$ and a derivative seed $u$, the graph applies
 
@@ -382,7 +389,7 @@ A finite-difference Newton solve does not provide analytical external-input part
 | [`property_engine.h`](../include/numsim-materials/core/property_engine.h) | Graph chain rule, Newton assembly, LU solve, and implicit sensitivities |
 | [`system.h`](../include/numsim-materials/solvers/system.h) | Unknown/residual declarations and solver settings |
 
-[`test_polarisation_derivative.cpp`](../tests/test_polarisation_derivative.cpp) checks the production polarization gradient in all 36 minor-symmetric directions against central differences, including a reference medium without major symmetry. [`test_self_consistent_system.cpp`](../tests/test_self_consistent_system.cpp) checks analytical versus finite-difference Newton, comparison with the legacy kernel, concentration normalization, repeated updates, iteration-limit failure, and converged stiffness/fraction sensitivities against independently re-solved central differences. These tests cover selected examples; they do not establish global convergence or a quadrature-error bound for every microstructure.
+[`test_polarisation_derivative.cpp`](../tests/test_polarisation_derivative.cpp) checks the production polarization gradient in all 36 minor-symmetric directions against central differences, including a reference medium without major symmetry. [`test_self_consistent_system.cpp`](../tests/test_self_consistent_system.cpp) checks analytical versus finite-difference Newton, comparison with the legacy kernel, concentration normalization, repeated updates, iteration-limit failure, linear local partial-storage growth, and converged stiffness/fraction sensitivities through production phase relays against independently re-solved central differences. These tests cover selected examples; they do not establish global convergence or a quadrature-error bound for every microstructure.
 
 For a derivative check of a discrete map, use identical quadrature nodes and weights at the perturbed states. Distinguish the three errors: the quadrature approximation, the nonlinear solve tolerance, and the finite-difference approximation used to verify a derivative. A correct derivative of a coarse quadrature does not establish accuracy of its underlying homogenization result.
 
