@@ -6,6 +6,18 @@ on:
   pull_request:
 
 jobs:
+  verify-lebedev:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+    - name: Regenerate the Lebedev tables from the pinned angular data
+      run: |
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/lebedev.h" \
+          https://raw.githubusercontent.com/petlenz/uvwmaterial/47777d634934266be9185c45764987deebdecf2e/include/uvwmaterial/sphere_lebedev_rule_bones.h
+        echo "dd451decf7bcbaf957550c44f9ff9654720c3548672e7fcf4542f5eecaa00b4c  $RUNNER_TEMP/lebedev.h" | sha256sum --check
+        python3 tools/extract_lebedev.py "$RUNNER_TEMP/lebedev.h"
+        git diff --exit-code -- include/numsim-materials/core/lebedev_tables.h
+
   build-and-test:
     name: build-and-test (${{ matrix.cxx }}${{ matrix.asan && ', asan' || '' }}${{ matrix.build_type == '' && ', no build type' || '' }})
     runs-on: ubuntu-24.04

@@ -32,4 +32,30 @@ TEST(LebedevRules, CylinderFallbackAndDegreeValidation) {
   }
   EXPECT_THROW((void)pol::lebedev<double>({1,1,1},identity(),4),std::invalid_argument);
 }
+
+TEST(LebedevRules, CoordinatePlanesSurviveInverseAxisScaling) {
+  auto r = pol::lebedev<double>({1e13, 1, 1}, identity(), 3);
+  ASSERT_EQ(r.size(), 3u);
+  for (auto const& q : r)
+    EXPECT_EQ(std::abs(q.xi(0)) + std::abs(q.xi(1)) + std::abs(q.xi(2)), 1.);
+}
+
+TEST(LebedevRules, IntegratesPureAndMixedMomentsUpToTheAdvertisedDegree) {
+  for (auto degree : nm::lebedev::precisions()) {
+    for (std::size_t k = 0; k <= degree / 2; ++k) {
+      double even = 0, odd = 0, mixed = 0;
+      for (auto const& q : nm::lebedev::rule(degree)) {
+        double term = q.w * std::pow(q.x, static_cast<int>(2 * k));
+        even += term;
+        odd += term * q.z;
+        mixed += term * q.y * q.y;
+      }
+      double const d = static_cast<double>(2 * k + 1);
+      EXPECT_NEAR(even, 1 / d, 1e-12);
+      EXPECT_NEAR(odd, 0, 1e-12);
+      if (2 * k + 2 <= degree) { EXPECT_NEAR(mixed, 1 / (d * (d + 2)), 1e-12); }
+    }
+  }
+}
+
 } // namespace

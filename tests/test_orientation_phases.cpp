@@ -450,6 +450,8 @@ TEST(OrientationPhases, RejectsAMalformedEntry) {
   e = short_fibres(json::array({0.5, 0.5}), elastic_fibres(), false);
   EXPECT_NE(message(e).find("orientation"), std::string::npos) << message(e);
   e = short_fibres(injection, elastic_fibres(), false);
+  e["precision"] = 25;
+  EXPECT_NE(message(e).find("25 has negative weights"), std::string::npos) << message(e);
   e["precision"] = 4;
   EXPECT_NE(message(e).find("precision"), std::string::npos) << message(e);
   e = short_fibres(injection, json::array(), false);
