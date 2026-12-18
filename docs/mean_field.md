@@ -113,9 +113,16 @@ until ‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance` — and evaluates th
 ```
 
 Shapes: `sphere`, `cylinder` (`direction`), `spheroid` (`aspect_ratio`, `direction`), `ellipsoid` (`semi_axes`).
-One update gives the converged tangent; it throws with the residual after `max_iterations`. The rule:
-**fixed points of the homogenisation converge inside a node, fixed points of the materials go through the
-graph** (§5).
+One update gives the converged tangent; the kernel uses relaxed Picard iteration internally and throws with the residual after `max_iterations`.
+
+For analytical Newton, use the separate `self_consistent_residual` material connected to a rank-four,
+minor-symmetric unknown of a graph `system`. Its local partials include the reference-medium derivative of
+Hill's polarization tensor; the derivative graph assembles the Newton Jacobian and implicit sensitivities.
+Both reference choices use Hill quadrature in this path. The [SCS mathematical derivation](scs-newton.md)
+covers the polarization gradient, complete residual Jacobian, Newton update, derivative graph, and implicit
+sensitivities. See also [the implementation and JSON
+configuration](tensor-spaces.md#7-gradient-based-solution-of-the-self-consistent-scheme-scs). The existing
+kernel interface continues to use Picard; the new graph path is opt-in.
 
 `reference` selects the medium the inclusions are embedded in:
 
