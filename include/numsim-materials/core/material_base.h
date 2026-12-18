@@ -11,6 +11,7 @@
 #include <numsim-core/wrapper.h>
 
 #include "numsim-materials/core/material_interface.h"
+#include "numsim-materials/core/parameter_helpers.h"
 
 namespace numsim::materials {
 
@@ -52,13 +53,10 @@ public:
   material_base(parameter_handler const& parameter,
                 property_handler& properties,
                 material_handler& /*materials*/)
-      : base(parameter, properties)
+      : base(checked(parameter), properties)
   {
-    // Validation only. Registration in the material handler happens in
-    // object_store::create, AFTER the derived constructor has returned -- see
-    // the note there.
-    static auto check_para{Derived::parameters()};
-    check_para.check_parameter(base::m_parameter_handler);
+    // Registration in the material handler happens in object_store::create,
+    // AFTER the derived constructor has returned -- see the note there.
   }
 
   material_base(material_base const&) = delete;
@@ -125,6 +123,16 @@ protected:
   [[deprecated("declare the reads of the callback filling it: add_callback(...).reads(...)")]]
   void constant_output(T const& output, std::vector<input_wire_base const*> reads) {
     base::declare_constant(&output, std::move(reads));
+  }
+
+  /// `output` (as add_output or add_history_output returned it), a tensor of rank 2 or 4, has no minor symmetry, as F:
+  /// a derivative with respect to it keeps all its entries, and the partials of its readers are checked in all of them.
+  template <typename V>
+  void unsymmetric_output(V const& output) {
+    using value = derivatives::value_of_t<V>;
+    static_assert(std::is_same_v<value, tmech::tensor<value_type, Dim, 2>> || std::is_same_v<value, tmech::tensor<value_type, Dim, 4>>,
+                  "unsymmetric_output(): a tensor of rank 2 or 4");
+    base::declare_unsymmetric(&output);
   }
 
   /// A callback bound by add_callback() and the outputs it fills; their constness follows from its reads.
@@ -283,6 +291,19 @@ protected:
   }
 
 private:
+  /// `parameter` with the defaults applied, checked before the base reads "name": a missing name is listed with the rest.
+  static parameter_handler checked(parameter_handler parameter) {
+    static auto const check_para{Derived::parameters()};
+    try {
+      check_parameters(check_para, parameter);
+    } catch (std::invalid_argument const& e) {
+      if (parameter.contains("name") && parameter.data("name").type() == typeid(std::string))
+        throw std::invalid_argument("material '" + parameter.template get<std::string>("name") + "': " + e.what());
+      throw;
+    }
+    return parameter;
+  }
+
   template <typename P, typename A>
   static void collect(std::vector<P>& to, A const& output) {
     if constexpr (std::is_pointer_v<A>) {
