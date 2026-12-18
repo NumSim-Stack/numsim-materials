@@ -94,6 +94,7 @@ rank-four unknown. `newton_fd` forms its Jacobian by differences along admissibl
 
 The solve uses orthonormal coordinates derived from the declared spaces. Major symmetry of an unknown restricts
 its admissible updates; it does not imply a symmetric Newton Jacobian. The Jacobian uses a general LU solve.
+See [Tensor spaces in the property graph](tensor-spaces.md) for the mathematical formulation and implementation details.
 
 ## 2. One callback per computation, with its reads
 
