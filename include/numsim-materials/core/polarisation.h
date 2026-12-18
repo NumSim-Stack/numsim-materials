@@ -103,6 +103,29 @@ template <typename T>
   return tmech::tensor<T, 3, 4>{tmech::dcontract(Is, tmech::tensor<T, 3, 4>{tmech::dcontract(X, Is)})};
 }
 
+/// Value and analytical derivative with respect to the minor-symmetric medium.
+/// For a fixed direction, G = V^T K^-1 V and dG[H] = -G : H : G.
+/// Shape and quadrature directions/weights are held fixed.
+template <typename T>
+[[nodiscard]] auto hill_with_derivative(std::span<node<T> const> rule, tmech::tensor<T, 3, 4> const& C) {
+  using tensor2 = tmech::tensor<T, 3, 2>;
+  using tensor4 = tmech::tensor<T, 3, 4>;
+  using tensor8 = tmech::tensor<T, 3, 8>;
+  tensor4 const Ct{tmech::basis_change<tmech::sequence<1, 3, 2, 4>>(C)};
+  tensor4 P;
+  tensor8 dP;
+  auto const& Is{sym_identity<T, 3>()};
+  for (auto const& [xi, w] : rule) {
+    tensor2 const xx{tmech::otimes(xi, xi)};
+    tensor2 const N{tmech::inv(tensor2{tmech::dcontract(Ct, xx)})};
+    tensor4 const X{tmech::otimesu(N, xx)};
+    tensor4 const G{tmech::dcontract(Is, tensor4{tmech::dcontract(X, Is)})};
+    P += w * G;
+    dP -= w * tmech::outer_product<tmech::sequence<1, 2, 5, 6>, tmech::sequence<7, 8, 3, 4>>(G, G);
+  }
+  return std::pair{P, dP};
+}
+
 /// The frame axes R e_i and the semi-axes by size, largest first; at most one may be infinite.
 template <typename T>
 std::pair<std::array<tmech::tensor<T, 3, 1>, 3>, std::array<std::size_t, 3>> frame(std::array<T, 3> const &a, tmech::tensor<T, 3, 2> const &R) {

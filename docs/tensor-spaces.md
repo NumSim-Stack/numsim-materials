@@ -172,11 +172,11 @@ Solver coordinates and host history storage serve different purposes. For 3D his
 
 [`test_system_tensor4.cpp`](../tests/test_system_tensor4.cpp) covers all four symmetry classes in 2D and 3D, analytical and finite-difference Newton, nonsymmetric Jacobians, rank-eight implicit derivatives, direct major-symmetric seed projection, JSON validation, and history round trips. Existing graph-system, derivative, vector-Newton, and history-codec suites provide regression coverage.
 
-This implementation supplies the graph solver foundation for self-consistent homogenization. It does not itself migrate the self-consistent kernel's internal Picard iteration into graph residual nodes.
+The graph solver foundation also supports the opt-in `self_consistent_residual` material described below. The existing `self_consistent` kernel retains its internal Picard iteration.
 
 ## 7. Gradient-based solution of the self-consistent scheme (SCS)
 
-**Implementation status:** the graph supports analytical and finite-difference Newton, but the SCS kernel in #263 still uses relaxed Picard iteration. The equations below specify the SCS Newton formulation and its analytical Jacobian for the pending integration. They do not describe an already connected SCS Newton solver. Here, “gradient-based” means using the residual's derivative (Jacobian) in Newton's method.
+**Implementation status:** `self_consistent_residual` connects the SCS equations to a standard graph `system`, supporting analytical Newton and finite-difference Newton. The existing `self_consistent` kernel still uses relaxed Picard iteration. Here, “gradient-based” means using the residual's derivative (Jacobian) in Newton's method.
 
 ### 7.1 Residual and the current iteration
 
@@ -306,7 +306,7 @@ G=\frac{\mathbb P_{\mathrm{dev}}::C}{10},\qquad
 B=3K\mathbb P_{\mathrm{vol}}+2G\mathbb P_{\mathrm{dev}}.
 $$
 
-Here $::$ denotes contraction over all four indices. The projection is linear, so $\delta B=\operatorname{iso}(H)$ with the same formulas for $\delta K$ and $\delta G$. The current isotropised branch uses the analytical Eshelby tensor through
+Here $::$ denotes contraction over all four indices. The projection is linear, so $\delta B=\operatorname{iso}(H)$ with the same formulas for $\delta K$ and $\delta G$. The legacy Picard kernel's isotropised branch uses the analytical Eshelby tensor through
 
 $$
 P_r(B)=S_r(\nu):B^{-1},\qquad
@@ -325,16 +325,64 @@ $$
 -S_r:B^{-1}:\delta B:B^{-1}.
 $$
 
-Insert this $\delta P_r$ into Section 7.4. The leading term of $DR(C)[H]$ remains $H$, because the residual is $C-\mathcal H(C)$, even though its reference medium is isotropised. Replacing the analytical Eshelby evaluation with numerical Hill quadrature would require validating the resulting numerical approximation as well as its derivative.
+Insert this $\delta P_r$ into Section 7.4. The leading term of $DR(C)[H]$ remains $H$, because the residual is $C-\mathcal H(C)$, even though its reference medium is isotropised. The new residual material instead evaluates Hill quadrature at the projected medium $B$ and applies the derivative in Section 7.3. Thus its isotropised result approximates the analytical Eshelby formulation to quadrature accuracy; the two paths need not agree to machine precision.
 
-### 7.6 Integration and verification still required
+### 7.6 Graph implementation and configuration
 
-The pending graph integration should expose $R(C)$ and use `newton_fd` as an initial reference for the analytical Jacobian. For admissible directions $H$, verify
+[`self_consistent_residual.h`](../include/numsim-materials/materials/self_consistent_residual.h) splits the calculation into graph callbacks for the trial stiffness, reference projection, polarization, dilute concentrations, inverse normalization, normalized concentrations, and residual. Each declares its own analytical partials. The derivative engine composes these partials into the Newton Jacobian and solves for implicit sensitivities to external phase inputs. No SCS-specific Newton loop or manually assembled total Jacobian is used.
+
+For a fixed quadrature direction, write its symmetrized acoustic contribution as $G=V^T K^{-1}V$, where $V$ maps a symmetric strain to its contraction with the direction. Then
 
 $$
-DR(C)[H]\approx\frac{R(C+hH)-R(C-hH)}{2h}
+DP(B)[H]= -\sum_q w_q\,G_q:H:G_q.
 $$
 
-over a range of step sizes, using identical quadrature rules. Also check $\sum_r c_r A_r=\mathbb I_s$ and $\sum_r c_r\delta A_r=0$. These are proposed SCS derivative checks; the graph tests described in Section 6 do not yet test this SCS Jacobian.
+`polarisation::hill_with_derivative` computes the value and this rank-eight derivative in one quadrature loop. The other callbacks represent their analytical directional maps in the minor-symmetric tensor space; basis evaluation here is exact linear algebra, not numerical differentiation.
 
-The integration must choose a valid initial medium, a residual scale, and a policy for steps that leave the admissible reference-medium domain or make an acoustic/concentration inverse singular. The current graph Newton method has no line search. A future damped update could use $C_{k+1}=C_k+\alpha\Delta C$; such damping is not currently implemented for graph Newton. Likewise, the existing SCS relative stopping measure must be translated explicitly rather than assumed equivalent to the graph's absolute coordinate tolerance.
+A zero stiffness is not a valid initial reference medium. The system therefore solves for a correction $U$ around the Voigt medium, with a fixed positive stiffness scale $s$:
+
+$$
+C_V=\sum_r c_r C_r,\qquad C=C_V+sU,\qquad
+\widehat R(U)=\frac{C-\mathcal H(C)}{s}.
+$$
+
+A zero initial correction gives $C=C_V$. At fixed phase inputs, $D_U\widehat R=D_C R$. The derivative graph also differentiates $C_V$ with respect to the phase inputs, which is essential for correct implicit sensitivities. The `scale` parameter defaults to 1; set it to a representative modulus in the units used by the phase tangents. The graph tolerance bounds the absolute infinity norm of the independent residual coordinates, $\|E^T R\|_\infty/s$, **not** the legacy Picard relative stopping criterion.
+
+For existing phase nodes `matrix` and `inclusion` publishing `tangent` and `volume_fraction`, add these material entries:
+
+```json
+{
+  "name": "scs",
+  "type": "self_consistent_residual",
+  "phases": ["matrix", "inclusion"],
+  "shapes": {
+    "matrix": {"type": "sphere"},
+    "inclusion": {"type": "cylinder", "direction": [1, 0, 0]}
+  },
+  "unknown_source": "solver::correction",
+  "reference": "anisotropic",
+  "quadrature": "auto",
+  "azimuth_mapping": "balanced",
+  "scale": 1000.0
+}
+```
+
+```json
+{
+  "name": "solver",
+  "type": "system",
+  "method": "newton",
+  "unknowns": [{"name": "correction", "rank": 4, "symmetry": "minor"}],
+  "equations": [{"residual": "scs::residual", "for": "correction"}],
+  "tolerance": 1e-10,
+  "max_iter": 50
+}
+```
+
+Use `scs::tangent` as the effective stiffness and `scs::concentration_<phase>` for concentrations. `reference` accepts `anisotropic` or `isotropised`; both use numerical Hill polarization in this material. Quadrature options match the kernel: `auto`, `legendre` (`quadrature_order`, default 12), or `lebedev` (`lebedev_degree`, default 41). Mapping options are `none`, `balanced`, and `flat_weight`. Shape geometry and quadrature rules remain fixed during differentiation. Phase fractions must be nonnegative and sum to one; physically admissible fraction sensitivities must preserve that sum.
+
+The minor-symmetric unknown has 36 independent coordinates in 3D. Major symmetry is not imposed on intermediate concentration tensors or the residual Jacobian. `newton_fd` provides a reference solve using numerical differentiation of the same residual. The standard graph solver reports failure at its iteration limit; it has no line search or SCS-specific damping. High-contrast cases or invalid trial media can therefore fail even where relaxed Picard converges. This opt-in path does not change the behavior of existing kernel-based composites.
+
+### 7.7 Verification
+
+[`test_self_consistent_system.cpp`](../tests/test_self_consistent_system.cpp) checks the production Hill derivative against centered differences in all 36 minor-symmetric directions, including a medium without major symmetry. It compares analytical and finite-difference Newton, checks $\sum_r c_r A_r=\mathbb I_s$, compares against the legacy Picard result, and checks implicit stiffness and sum-preserving phase-fraction sensitivities against independently re-solved centered differences for both reference choices. It also checks repeated updates and iteration-limit failure.
