@@ -28,6 +28,8 @@ struct node {
 
 enum class azimuth_mapping { none, balanced, flat_weight };
 
+inline constexpr std::size_t max_rule_nodes{1'000'000};
+
 /// A mapped trapezoid needs to resolve both the geometric weight and the angular change of Gamma.
 template <typename T, azimuth_mapping Mapping>
 T azimuth_stretch(T ratio) {
@@ -40,7 +42,6 @@ T azimuth_stretch(T ratio) {
 
 template <typename T, azimuth_mapping Mapping>
 std::size_t azimuth_count(T ratio, std::size_t minimum, std::size_t polar_points = 1) {
-  constexpr std::size_t max_rule_nodes{1'000'000};
   T const contrast{std::max(ratio, T{1} / ratio)};
   // The mapped weight varies over width s / ratio, while the direction varies over width 1 / s.
   T const resolution{Mapping == azimuth_mapping::balanced ? std::sqrt(contrast) : contrast};
@@ -149,6 +150,8 @@ template <typename T, azimuth_mapping Mapping = azimuth_mapping::balanced>
   constexpr T pi{std::numbers::pi_v<T>};
   if (order < 2)
     throw std::invalid_argument("polarisation: the quadrature order must be at least two");
+  if (order > max_rule_nodes / 4)
+    throw std::invalid_argument("polarisation: quadrature order exceeds the one-million-node limit");
   auto const [e, idx]{frame(a, R)};
   auto const axes{normalised_axes(a, idx)};
   if (std::isinf(a[idx[0]]))
@@ -163,14 +166,19 @@ template <typename T, azimuth_mapping Mapping = azimuth_mapping::balanced>
   for (T x{scale}; x < pi / 4; x *= 2)
     edges.push_back(x);
   edges.push_back(pi / 2);
-  std::size_t const azimuth{azimuth_count<T, Mapping>(ratio, 4 * order, (edges.size() - 1) * order)};
-  rule.reserve((edges.size() - 1) * order * azimuth);
+  std::size_t const panels{edges.size() - 1};
+  if (order > max_rule_nodes / panels)
+    throw std::invalid_argument("polarisation: polar rule exceeds one million directions");
+  std::size_t const polar_points{panels * order};
+  std::size_t const azimuth{azimuth_count<T, Mapping>(ratio, 4 * order, polar_points)};
+  rule.reserve(polar_points * azimuth);
   auto const gl{gauss_legendre<T>(order)};
   T const det{axes[0] * axes[1] * axes[2]};
   for (std::size_t k{0}; k + 1 < edges.size(); ++k)
     for (auto const &[t, wt] : gl) {
       T const half{(edges[k + 1] - edges[k]) / 2}, tau{edges[k] + half * (1 + t)};
-      T const theta{prolate ? pi / 2 - tau : tau}, ct{std::cos(theta)}, st{std::sin(theta)};
+      // Preserve tiny equatorial distances instead of subtracting them from pi/2.
+      T const ct{prolate ? std::sin(tau) : std::cos(tau)}, st{prolate ? std::cos(tau) : std::sin(tau)};
       for (std::size_t m{0}; m < azimuth; ++m) {
         auto const [cp, sp, dphi]{azimuth_point(m, azimuth, stretch)};
         T const Axi{std::sqrt(axes[p] * axes[p] * ct * ct + st * st * (axes[q] * axes[q] * cp * cp + axes[r] * axes[r] * sp * sp))};

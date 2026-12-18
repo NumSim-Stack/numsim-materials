@@ -48,4 +48,21 @@ TEST(LegendreRules, RejectsInvalidAndUnresolvableGeometry) {
   EXPECT_THROW((void)pol::legendre<double>({1,1,1},identity(),1),std::invalid_argument);
   EXPECT_THROW((void)pol::legendre<double>({1e300,1,1e-300},identity(),12),std::invalid_argument);
 }
+TEST(LegendreRules, GradedProlateCoordinatesRetainAccuracyAtLargeAspectRatios) {
+  auto check = []<typename T>(T aspect, double tolerance) {
+    auto R = tmech::tensor<T,3,2>{tmech::eye<T,3,2>()};
+    auto rule = pol::legendre<T>({aspect,T{1},T{1}},R,12);
+    double total = 0;
+    for (auto const& node : rule) total += static_cast<double>(node.weight);
+    EXPECT_NEAR(total,1,tolerance);
+  };
+  check(1e12,1e-10);
+  check(1e4f,2e-6);
+}
+TEST(LegendreRules, RejectsOrdersBeforeNodeCountMultiplicationCanOverflow) {
+  auto const order = std::numeric_limits<std::size_t>::max()/4 + 1;
+  EXPECT_THROW((void)pol::legendre<double>({std::numeric_limits<double>::infinity(),1,1},identity(),order),std::invalid_argument);
+  EXPECT_THROW((void)pol::legendre<double>({1,1,1},identity(),order),std::invalid_argument);
+  EXPECT_THROW((void)pol::legendre<double>({1e12,1,1},identity(),250000),std::invalid_argument);
+}
 } // namespace
