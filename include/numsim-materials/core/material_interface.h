@@ -239,8 +239,17 @@ public:
   const std::vector<constant_declaration>& constant_outputs() const noexcept { return m_constant_outputs; }
 
   /// The outputs declared unsymmetric_output(): tensors such as F, whose derivatives keep all their entries.
-  const std::vector<property_base_type const*>& unsymmetric_outputs() const noexcept { return m_unsymmetric; }
-  bool is_unsymmetric(property_base_type const* output) const noexcept { return std::ranges::contains(m_unsymmetric, output); }
+  auto unsymmetric_outputs() const {
+    std::vector<property_base_type const*> result;
+    for (auto const& [property, symmetry] : m_tensor_symmetries)
+      if (is_unsymmetric(property)) result.push_back(property);
+    return result;
+  }
+  bool is_unsymmetric(property_base_type const* output) const noexcept {
+    auto const symmetry = symmetry_of(output);
+    return symmetry == tensor_symmetry::none || symmetry == tensor_symmetry::major;
+  }
+  auto const& minor_inputs() const noexcept { return m_minor_inputs; }
   auto const& tensor_symmetries() const noexcept { return m_tensor_symmetries; }
   tensor_symmetry symmetry_of(property_base_type const* output) const noexcept {
     auto const it{m_tensor_symmetries.find(output)};
@@ -377,6 +386,17 @@ public:
   void request_partial(derivatives::partial_block<value_type> const* block, std::uint8_t readers = derivatives::derivative_reader) {
     if (auto const it{std::ranges::find(m_partials, block, [](auto const& p) { return p.block.get(); })}; it != m_partials.end())
       it->block->add_readers(readers);
+  }
+  bool checking_perturbation() const noexcept { return m_checking_perturbation; }
+  /// Only the perturbed callback may evaluate a smooth extension off a constraint.
+  template<class Run>
+  void run_perturbed(Run const& run) {
+    struct restore {
+      bool& flag;
+      bool previous;
+      ~restore() { flag = previous; }
+    } guard{m_checking_perturbation, std::exchange(m_checking_perturbation, true)};
+    run();
   }
   /// Makes want_partial() true for every partial of the requested callbacks, as the finite-difference check needs.
   void request_all_partials(bool on) noexcept { m_all_partials = on; }
@@ -666,7 +686,13 @@ protected:
     m_constant_outputs.push_back({entry.property, std::move(reads), {}, entry.take});
   }
 
-  /// `output` (a value add_property() or add_history() returned) is a tensor without minor symmetry.
+  /// Elasticity inputs require both minor symmetries. Optionally retain the exact
+  /// producer symmetry for an identity partial, resolved once during finalization.
+  void require_minor(input_wire_base const& input, tensor_symmetry* resolved = nullptr) {
+    m_minor_inputs.emplace_back(&input, resolved);
+  }
+
+  /// The given output is a tensor without minor symmetry.
   void declare_unsymmetric(void const* output) {
     declare_tensor_symmetry(output, tensor_symmetry::none);
   }
@@ -679,7 +705,6 @@ protected:
     if (!m_tensor_symmetries.emplace(entry.property, symmetry).second)
       throw std::logic_error("tensor_symmetry(): '" + key_of(entry) + "' is declared twice");
     if (symmetry == tensor_symmetry::none || symmetry == tensor_symmetry::major) {
-      m_unsymmetric.push_back(entry.property);
       if constexpr (Traits::Dim == 3) {
         if (entry.property->is_history() && !std::ranges::contains(m_explicit_history_codecs, entry.property)) {
           auto const replace{[&]<std::size_t Rank>() {
@@ -829,7 +854,7 @@ private:
   std::unordered_map<void const*, output_entry> m_outputs; ///< value address -> property
   std::vector<constant_declaration> m_constant_outputs;
   std::unordered_map<property_base_type const*, tensor_symmetry> m_tensor_symmetries;
-  std::vector<property_base_type const*> m_unsymmetric;    ///< outputs declared unsymmetric_output()
+  std::vector<std::pair<input_wire_base const*, tensor_symmetry*>> m_minor_inputs;
   std::vector<property_base_type const*> m_read_declared; ///< callbacks with declared reads
   std::vector<read_declaration> m_declared_reads;
   std::vector<property_base_type const*> m_stateful;      ///< outputs never constant
@@ -895,6 +920,7 @@ private:
   std::vector<fill_declaration> m_fills;
   bool m_want_partials{false};
   std::uint8_t m_want_readers{derivatives::every_reader}; ///< the readers the running fill writes for
+  bool m_checking_perturbation{false};
   bool m_all_partials{false};
   property_base_type const* m_running{nullptr}; ///< the callback run_callback() runs
   std::size_t* m_revision{nullptr};

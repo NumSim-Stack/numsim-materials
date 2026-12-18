@@ -15,6 +15,7 @@ enum class tensor_symmetry { none, minor, major, minor_major };
 struct tensor_descriptor {
   std::size_t rank{0};
   tensor_symmetry symmetry{tensor_symmetry::none};
+  bool operator==(tensor_descriptor const&) const = default;
   void validate() const {
     switch (symmetry) {
     case tensor_symmetry::none:
@@ -90,16 +91,19 @@ public:
       full[i] = m_weight[i] * packed[m_component[i]];
   }
   /// E_out^T J E_in, with full tensor indices output first and packed matrix column major.
-  void pack_derivative(tensor_space const &in, T const *full, T *packed) const {
-    std::fill_n(packed, width() * in.width(), T{});
+  void pack_derivative(tensor_space const &in, T const *full, T *packed, std::size_t stride = 0) const {
+    if (!stride) stride = width();
+    for (std::size_t col = 0; col < in.width(); ++col)
+      std::fill_n(packed + col * stride, width(), T{});
     for (std::size_t i{0}; i < size(); ++i)
       for (std::size_t j{0}; j < in.size(); ++j)
-        packed[m_component[i] + width() * in.m_component[j]] += m_weight[i] * in.m_weight[j] * full[i * in.size() + j];
+        packed[m_component[i] + stride * in.m_component[j]] += m_weight[i] * in.m_weight[j] * full[i * in.size() + j];
   }
-  void unpack_derivative(tensor_space const &in, T const *packed, T *full) const {
+  void unpack_derivative(tensor_space const &in, T const *packed, T *full, std::size_t stride = 0) const {
+    if (!stride) stride = width();
     for (std::size_t i{0}; i < size(); ++i)
       for (std::size_t j{0}; j < in.size(); ++j)
-        full[i * in.size() + j] = m_weight[i] * in.m_weight[j] * packed[m_component[i] + width() * in.m_component[j]];
+        full[i * in.size() + j] = m_weight[i] * in.m_weight[j] * packed[m_component[i] + stride * in.m_component[j]];
   }
   void identity(T *full) const {
     for (std::size_t i{0}; i < size(); ++i)

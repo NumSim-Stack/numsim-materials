@@ -1,3 +1,4 @@
+#include "numsim-materials/materials/phase.h"
 #include <gtest/gtest.h>
 #include <any>
 #include <cstddef>
@@ -283,7 +284,7 @@ TEST(SystemTensor4, JsonReadsTheRankFourKind) {
   nlohmann::json const j = {{{"name", "C"}, {"kind", "sym_tensor4"}}};
   auto const unknowns{std::any_cast<std::vector<nm::system_unknown>>(registry.read(typeid(std::vector<nm::system_unknown>), j, "unknowns"))};
   ASSERT_EQ(unknowns.size(), 1u);
-  EXPECT_EQ(unknowns.front().kind, nm::unknown_kind::sym_tensor4);
+  EXPECT_EQ(unknowns.front().descriptor(), nm::system_unknown::legacy(nm::unknown_kind::sym_tensor4));
 }
 
 TEST(SystemTensor4, JsonReadsSeparateRankAndSymmetryAndRejectsAmbiguity) {
@@ -302,4 +303,62 @@ TEST(SystemTensor4, JsonReadsSeparateRankAndSymmetryAndRejectsAmbiguity) {
   EXPECT_THROW(read(j), std::runtime_error);
 }
 
+
+TEST(SystemTensor4, PhaseChecksMinorSymmetryAndUsesTheSourceProjector) {
+  using Policy = nm::material_policy_default;
+  using tensor8 = tmech::tensor<double, 3, 8>;
+  for (auto symmetry : {nm::tensor_symmetry::none, nm::tensor_symmetry::major, nm::tensor_symmetry::minor, nm::tensor_symmetry::minor_major}) {
+    nm::material_context<Policy> ctx;
+    nm::test::constant(ctx, "fraction", 1.);
+    nm::test::add<fourth_order_target<Policy>>(ctx, "target", {{"symmetry", symmetry}});
+    nm::test::add<nm::phase<Policy>>(ctx, "relay",
+        {{"fraction_source", "fraction"}, {"tangent_source", "target"}, {"tangent_property", "value"}});
+    if (symmetry == nm::tensor_symmetry::none || symmetry == nm::tensor_symmetry::major) {
+      EXPECT_THROW(ctx.finalize(), std::invalid_argument);
+      continue;
+    }
+    ctx.finalize();
+    ctx.update();
+    tensor8 expected;
+    nm::tensor_space<double, 3>{{4, symmetry}}.identity(expected.raw_data());
+    EXPECT_LT(nm::test::relative(ctx.derivative<tensor8>("relay", "tangent", "target", "value"), expected), 1e-12);
+    EXPECT_TRUE(nm::check_partials(ctx, "relay").empty());
+  }
+}
+
+TEST(SystemTensor4, StridedBlocksLeaveNeighbouringRowsUntouched) {
+  nm::tensor_space<double, 3> space({2, nm::tensor_symmetry::minor});
+  std::array<double, 81> full{}, result{};
+  std::array<double, 48> matrix{};
+  space.identity(full.data());
+  matrix.fill(-1);
+  space.pack_derivative(space, full.data(), matrix.data() + 1, 8);
+  space.unpack_derivative(space, matrix.data() + 1, result.data(), 8);
+  for (std::size_t i = 0; i < full.size(); ++i) EXPECT_NEAR(full[i], result[i], 1e-14);
+  for (std::size_t i = 0; i < matrix.size(); i += 8) {
+    EXPECT_EQ(matrix[i], -1);
+    EXPECT_EQ(matrix[i + 7], -1);
+  }
+}
+
 } // namespace
+
+TEST(SystemTensor4, PicardRejectsCompensatingSpaceMismatches) {
+  using Policy = nm::material_policy_default;
+  nm::material_context<Policy> ctx;
+  auto const minor = nm::tensor_symmetry::minor;
+  auto const both = nm::tensor_symmetry::minor_major;
+  nm::test::add<nm::residual_system<Policy>>(ctx, "solver",
+      {{"unknowns", std::vector<nm::system_unknown>{{"C", nm::tensor_descriptor{4, both}}, {"D", nm::tensor_descriptor{4, minor}}}},
+       {"method", std::string{"picard"}},
+       {"equations", std::vector<nm::system_equation>{{"a::residual", "C"}, {"b::residual", "D"}}}});
+  nm::test::add<fourth_order_target<Policy>>(ctx, "target");
+  nm::test::add<fourth_order_target_row<Policy>>(ctx, "a", {{"symmetry", minor}});
+  nm::test::add<fourth_order_target_row<Policy>>(ctx, "b", {{"symmetry", both}});
+  try {
+    ctx.finalize();
+    FAIL() << "Picard accepted incompatible coordinate blocks";
+  } catch (std::logic_error const& e) {
+    EXPECT_TRUE(std::string{e.what()}.contains("Picard needs matching")) << e.what();
+  }
+}

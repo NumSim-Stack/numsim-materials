@@ -286,8 +286,7 @@ protected:
         bound != handle.m_outputs.end())
       throw std::logic_error("add_callback(): '" + base::m_name + "::" + base::output_name(*bound) +
                              "' has a callback or a writer already");
-    auto const property{base::m_property_handler.find(base::m_name, base::output_name(handle.m_outputs.front()))};
-    (*property)->traits().update = std::move(callback);
+    bind_callback(base::output_name(handle.m_outputs.front()), std::move(callback));
     for (auto const* output : handle.m_outputs | std::views::drop(1))
       base::declare_written_by(output, handle.m_outputs.front());
     return handle;
@@ -343,8 +342,13 @@ private:
   /// member declaration order (m_store destroyed before m_properties).
   void bind_callback(std::string const& property_name, void (Derived::*callback)()) {
     Derived& obj = static_cast<Derived&>(*this);
-    if (auto p = base::m_property_handler.find(base::m_name, property_name))
-      (*p)->traits().update = [&obj, callback]() { (obj.*callback)(); };
+    bind_callback(property_name, [&obj, callback]() { (obj.*callback)(); });
+  }
+
+  void bind_callback(std::string const& property_name, std::function<void()> callback) {
+    auto p = base::m_property_handler.find(base::m_name, property_name);
+    if (!p) throw std::logic_error("bind_callback(): missing output " + property_name);
+    (*p)->traits().update = std::move(callback);
   }
 };
 

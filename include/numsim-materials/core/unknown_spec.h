@@ -1,7 +1,6 @@
 #ifndef UNKNOWN_SPEC_H
 #define UNKNOWN_SPEC_H
 
-#include <optional>
 #include "numsim-materials/core/tensor_space.h"
 #include <string>
 #include <utility>
@@ -40,13 +39,23 @@ enum class system_method { newton, newton_fd, picard };
 /// value at the end of the last step, kept per point.
 struct system_unknown {
   std::string name;
-  unknown_kind kind{unknown_kind::scalar};
+  tensor_descriptor tensor{};
   double seed{0};
   bool history{false};
-  std::optional<tensor_descriptor> tensor{};
-  tensor_descriptor descriptor() const {
-    return tensor.value_or(tensor_descriptor{kind == unknown_kind::scalar ? 0u : kind == unknown_kind::sym_tensor ? 2u : 4u,
-                                            kind == unknown_kind::scalar ? tensor_symmetry::none : tensor_symmetry::minor});
+
+  system_unknown() = default;
+  system_unknown(std::string id, tensor_descriptor space, double initial = 0, bool use_history = false)
+      : name(std::move(id)), tensor(space), seed(initial), history(use_history) { tensor.validate(); }
+  system_unknown(std::string id, unknown_kind kind = unknown_kind::scalar, double initial = 0, bool use_history = false)
+      : system_unknown(std::move(id), legacy(kind), initial, use_history) {}
+  tensor_descriptor descriptor() const noexcept { return tensor; }
+  static tensor_descriptor legacy(unknown_kind kind) {
+    switch (kind) {
+    case unknown_kind::scalar: return {};
+    case unknown_kind::sym_tensor: return {2, tensor_symmetry::minor};
+    case unknown_kind::sym_tensor4: return {4, tensor_symmetry::minor};
+    }
+    throw std::invalid_argument("invalid unknown kind");
   }
 };
 
