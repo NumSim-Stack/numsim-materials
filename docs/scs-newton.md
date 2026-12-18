@@ -262,7 +262,17 @@ $$
 
 The full identity seed is the projector $E_uE_u^T$; in independent coordinates it is $I$. Intermediate spaces may have different ranks. Derivative order is determined by the output and input ranks, so a fourth-order to fourth-order partial has eight indices.
 
-The SCS material's `differential()` helper evaluates a known analytical linear map on each independent basis direction. This produces its coordinate columns and reconstructs its canonical rank-eight tensor. It uses no finite-difference step. The generic derivative engine subsequently composes these local blocks; the material does not hand-assemble $DR$ or implement a second Newton loop.
+For a local map $H \mapsto a A:H:B$, [`sandwich_derivative`](../include/numsim-materials/mean_field/self_consistent.h) writes $a A_{ijmn} B_{opkl}$ directly into the destination rank-eight tmech tensor. Identity factors use the minor-symmetric identity. The isotropic projection uses the volumetric and deviatoric projectors. The graph composes these local blocks into the residual Jacobian.
+
+Volume fractions must sum to one on every physical update. When `check_partials()` probes an individual fraction, it temporarily evaluates the same algebra off the simplex. To check a physical sensitivity, vary complementary fractions together and solve again.
+
+**Memory planning.** A full double-precision rank-eight tmech tensor occupies 52,488 bytes.
+For 2, 20 and 100 phases the residual declared 23, 203 and 1,003 such local blocks, respectively.
+In a Linux GCC 14 release probe, peak process RSS for one context was about 7, 23 and 98 MiB,
+including the executable, graph, relays, Newton solve and one implicit sensitivity. The probe used
+equal fractions, alternating bulk/shear moduli (3, 1) and (30, 12), identical spherical rules and
+a shared scalar load. Budget separately for each concurrently resident context. Identical quadrature
+rules share an integration within each pass, while the graph keeps each phase's partials separately.
 
 ## 7. The scaled Newton update used in the code
 

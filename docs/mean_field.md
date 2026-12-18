@@ -101,6 +101,13 @@ or orientations the Mori–Tanaka tangent loses its major symmetry — a propert
 
 ### Self-consistent
 
+**Migrating an existing deck.** A kernel without `reference` now integrates the anisotropic medium.
+The previous implementation combined an isotropic Eshelby tensor with the full reference stiffness.
+Both new choices use one consistent medium, so recheck calibrated results, especially for elongated inclusions.
+For the inexpensive analytical Picard path, select `"reference": "isotropised"`. Custom shapes that implement
+only `eshelby()` still work on this path. The graph residual and anisotropic kernel require `polarisation_rule()`.
+Elastic phase tangents need both minor symmetries. The graph rejects `none` and major-only producers at finalization.
+
 The reference medium is the unknown effective medium, so the dilute concentrations depend on the result. The
 kernel iterates the fixed point inside the node — relaxed steps from the last converged medium (Voigt at first)
 until ‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance` — and evaluates the inclusion problem itself from its `shapes`:
@@ -136,6 +143,8 @@ kernel interface continues to use Picard; the new graph path is opt-in.
   degree 77 for spheres, whose shape frame has no preferred axis. Explicit `"quadrature": "legendre"` uses the
   requested `quadrature_order` for every shape, including spheres. The order is the number of Gauss points per
   panel (at least 4× that in the azimuth), 2 to 64. The azimuth count also grows with the transverse axis ratio.
+  Order 2 is a coarse diagnostic setting. For semi-axes (1.26, 1, 1) the mass error is about 2.56% at order 2,
+  0.0104% at order 4 and below 1e-12 at order 12. Check convergence before using a low order in production.
   Use a higher explicit Legendre order to check sphere accuracy in a strongly anisotropic medium.
   In an isotropic medium the default reproduces the closed-form Eshelby tensors to 1e-10 for spheres,
   cylinders, spheroids of aspect ratio 0.01 to 1000 and moderately triaxial ellipsoids.
@@ -176,15 +185,25 @@ kernel interface continues to use Picard; the new graph path is opt-in.
 Both give a major-symmetric tangent when all phases share one shape and orientation, and for continuous aligned
 fibres of equal Poisson's ratio both give the rule of mixtures along the fibres.
 
-Cost. One concentration call iterates the fixed point to `tolerance`; with the default relaxation that is
-60 to 75 iterations from Voigt. Each iteration evaluates ℙ for every phase, one 3 × 3 inverse per direction.
-Measured at -O2 on one core for a matrix sphere and one inclusion phase (c = 0.3, E_i / E_m ≈ 67):
+**Cost and accuracy.** Each iteration integrates each distinct direction and weight list once.
+The automatic sphere rule uses 1,015 directions. The tilted-sphere convergence results above motivate
+degree 77 for a general medium. Compare a cheaper explicit degree against it for your own material.
 
-| inclusions | `anisotropic`, first call | `anisotropic`, next call after a 1 % tangent change | `isotropised` |
-| --- | --- | --- | --- |
-| spheres | 11 ms | 7 ms | 0.3 ms |
-| spheroids, aspect ratio 20 | 15 ms | 10 ms | 0.4 ms |
-| spheroids, aspect ratio 100 | 20 ms | 13 ms | 0.4 ms |
+The following first-solve CPU times and axial stiffnesses use a matrix sphere and one inclusion
+($E_m=3000$, $E_i=200000$, both Poisson ratios 0.3, inclusion fraction 0.3). The benchmark starts
+at Voigt, excludes construction and binding, and allows 500 iterations at tolerance 1e-10.
+The old mixed kernel exceeded 100 iterations in the aspect-ratio 20 case.
+These are illustrative GCC 14 `-O2` measurements on one machine. Run the `scs_first` benchmark
+with arguments (aspect ratio, isotropised flag) to measure the current choices on your machine.
+
+| Inclusion | Previous mixed kernel, ms / C1111 | Anisotropic, ms / C1111 | Isotropised, ms / C1111 |
+| --- | ---: | ---: | ---: |
+| Sphere | 0.31 / 8751 | 4.81 / 8751 | 0.30 / 8751 |
+| Spheroid, aspect ratio 20 | 1.36 / 40590 | 17.1 / 28990 | 0.38 / 40332 |
+| Spheroid, aspect ratio 100 | 1.43 / 42182 | 23.8 / 32329 | 0.35 / 45212 |
+
+The `scs_hill` benchmark isolates the cost of the value and full tmech derivative at degrees 41 and 77.
+A singular or nonfinite acoustic matrix raises a cutback with the zero-based direction index.
 
 With constant phases a composite computes this once. `mean_field_strain` recomputes it on every update in which
 a phase tangent changes, so with nonlinear phases (damage, plasticity) the anisotropic reference costs this
@@ -293,7 +312,9 @@ stress and tangent of phase q from the `stress` / `tangent` templates, which def
 tangent). The phase material of direction q reads `strain_sf_<q>` of `sf_strain`.
 
 The kernel is any of §3. For `dilute` and `mori_tanaka`, `eshelby` is the template of an Eshelby node that is
-emitted per direction along it. For `self_consistent`, `shape` is the kernel shape of a fibre, placed along every
+emitted per direction along it. A distribution that would generate negative fractions (for example
+an unaligned distribution at degree 25) is rejected during expansion. Signed rules remain available
+for numerical integration. For `self_consistent`, `shape` is the kernel shape of a fibre, placed along every
 direction, and `matrix_shape` (default `sphere`) is the shape of the matrix. With elastic fibres one pass is the
 global composite over the same phases; Mori–Tanaka equals `short_fibre_composite` with `averaging`
 `concentration`.
