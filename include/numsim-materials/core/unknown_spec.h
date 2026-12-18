@@ -18,7 +18,9 @@ namespace numsim::materials {
 /// Symmetry has to be declared here because it cannot be recovered from the
 /// C++ type: tmech's tensor<T,Dim,2> is symmetry-agnostic storage, and
 /// property_traits carries no shape metadata.
-enum class unknown_kind { scalar, sym_tensor };
+/// A graph system accepts a scalar, a symmetric rank-two tensor, or a rank-four tensor symmetric
+/// within each index pair (36 Mandel components in 3D). vector_newton accepts the first two.
+enum class unknown_kind { scalar, sym_tensor, sym_tensor4 };
 
 struct unknown_spec {
   std::string name;

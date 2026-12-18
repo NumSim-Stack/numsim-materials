@@ -75,6 +75,12 @@ such a value calls it, whether or not it declares partials:
 - the partials of its readers are checked in all its entries;
 - a residual system rejects it as an unknown or a residual.
 
+A graph `system` unknown can be a `scalar`, `sym_tensor` (rank 2), or `sym_tensor4` (rank 4). Rank-4 unknowns and
+residuals use 36 minor-symmetric Mandel components in 3D (9 in 2D); major symmetry is not required. Supply a rank-8
+partial for a rank-4 residual with respect to a rank-4 unknown when using analytical Newton. `newton_fd` can instead
+form that Jacobian by finite differences. An output declared with `unsymmetric_output()` cannot be a system unknown or
+residual.
+
 `check_partials()` reports every rank-2 or rank-4 output and read that is not (minor-)symmetric but not declared.
 
 ## 2. One callback per computation, with its reads
