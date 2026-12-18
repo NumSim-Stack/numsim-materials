@@ -1201,11 +1201,12 @@ TEST(PartialDerivatives, TheScalarFoldScalesThroughTmech) {
   EXPECT_LT(distance(out, tensor4{-0.5 * A4}), 1e-12);
 }
 
-TEST(PartialDerivatives, TheLuBoundaryPacksOnlySystemRowsOfRankTwoAtMost) {
+TEST(PartialDerivatives, TheLuBoundaryAcceptsRankFourRowsAndRejectsUnsupportedRanks) {
   std::vector<T> full(6561), block(36 * 36);
   EXPECT_NO_THROW(nm::derivatives::pack_full<3>(2, 4, full.data(), block.data()));
-  EXPECT_THROW(nm::derivatives::pack_full<3>(4, 4, full.data(), block.data()), std::logic_error);
-  EXPECT_THROW(nm::derivatives::unpack_full<3>(4, 2, block.data(), full.data()), std::logic_error);
+  EXPECT_NO_THROW(nm::derivatives::pack_full<3>(4, 4, full.data(), block.data()));
+  EXPECT_NO_THROW(nm::derivatives::unpack_full<3>(4, 2, block.data(), full.data()));
+  EXPECT_THROW(nm::derivatives::pack_full<3>(6, 2, full.data(), block.data()), std::logic_error);
 }
 
 TEST(PartialDerivatives, ARankOfNoNodeValueHasNoKernel) {
@@ -1363,7 +1364,7 @@ TEST(UnsymmetricDerivatives, ASymmetrisedPartialWithRespectToFFailsTheFiniteDiff
   c.load_F(F0);
   auto const mismatches{nm::check_partials(c.ctx, "b")};
   ASSERT_FALSE(mismatches.empty()) << "a symmetric perturbation of F cannot see the symmetrised partial";
-  EXPECT_TRUE(mismatches.front().contains("full-notation column")) << mismatches.front();
+  EXPECT_TRUE(mismatches.front().contains("tensor-space column")) << mismatches.front();
 }
 
 TEST(UnsymmetricDerivatives, AWrongIndependentOfOnTheSkewPartOfFFailsTheFiniteDifferenceCheck) {
