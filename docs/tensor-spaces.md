@@ -245,7 +245,7 @@ $$
 The implemented quadrature has the form
 
 $$
-P_r(B)_{ijkl}=\sum_q w_{rq}\,mathcal S_{ij}\mathcal S_{kl}
+P_r(B)_{ijkl}=\sum_q w_{rq}\,\mathcal S_{ij}\mathcal S_{kl}
 \left[N^{(q)}_{ik}\xi_{qj}\xi_{ql}\right],
 $$
 
@@ -257,7 +257,7 @@ $$
 $$
 
 $$
-\delta P_{r,ijkl}=\sum_q w_{rq}\,mathcal S_{ij}\mathcal S_{kl}
+\delta P_{r,ijkl}=\sum_q w_{rq}\,\mathcal S_{ij}\mathcal S_{kl}
 \left[\delta N^{(q)}_{ik}\xi_{qj}\xi_{ql}\right].
 $$
 
