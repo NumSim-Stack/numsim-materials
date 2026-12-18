@@ -65,4 +65,24 @@ TEST(LegendreRules, RejectsOrdersBeforeNodeCountMultiplicationCanOverflow) {
   EXPECT_THROW((void)pol::legendre<double>({1,1,1},identity(),order),std::invalid_argument);
   EXPECT_THROW((void)pol::legendre<double>({1e12,1,1},identity(),250000),std::invalid_argument);
 }
+
+TEST(LegendreRules, MirroredNodesAndGradedMassConverge) {
+  EXPECT_THROW(pol::gauss_legendre<double>(0), std::invalid_argument);
+  for (auto n : {3u, 12u, 64u}) {
+    auto points = pol::gauss_legendre<double>(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      EXPECT_EQ(points[i].first, -points[n - 1 - i].first);
+      EXPECT_EQ(points[i].second, points[n - 1 - i].second);
+    }
+  }
+  double previous = 1;
+  for (auto n : {2u, 4u, 12u}) {
+    double mass = 0;
+    for (auto const& q : pol::legendre<double>({1.26, 1, 1}, identity(), n)) mass += q.weight;
+    EXPECT_LT(std::abs(mass - 1), previous);
+    previous = std::abs(mass - 1);
+  }
+  EXPECT_LT(previous, 1e-12);
+}
+
 } // namespace
