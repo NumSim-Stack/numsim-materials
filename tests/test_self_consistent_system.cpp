@@ -1,3 +1,6 @@
+#include "posix_threads.h"
+#include "numsim-materials/core/partial_check.h"
+#include <exception>
 #include "numsim-materials/materials/phase.h"
 #include "numsim-materials/materials/self_consistent_residual.h"
 #include "numsim-materials/mean_field/kernel_registry.h"
@@ -94,6 +97,7 @@ solution solve(std::string method, std::string reference, double load = 1, bool 
                     (0.3 + fraction_load) * ctx.get<tensor4>("scs", "concentration_inclusion");
   EXPECT_LT(relative(A, nm::sym_identity<double, 3>()), 1e-12);
   if (compare) {
+    for (auto const& error : nm::check_partials(ctx, "scs", 1e-5)) ADD_FAILURE() << error;
     policy::ParameterHandler p;
     p.insert<std::map<std::string, spec>>("shapes", std::move(shapes));
     p.insert<std::string>("reference", std::string{reference});
@@ -159,3 +163,36 @@ TEST(SelfConsistentSystem, PartialStorageScalesLinearlyWithPhaseCount) {
   }
 }
 } // namespace
+
+#if defined(__SANITIZE_ADDRESS__)
+#define NM_SCS_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define NM_SCS_ASAN 1
+#endif
+#endif
+
+TEST(SelfConsistentSystem, NewtonFitsSmallWorkerStack) {
+#if defined(_WIN32) || !defined(__OPTIMIZE__) || defined(NM_SCS_ASAN)
+  GTEST_SKIP() << "requires optimized pthread build without sanitizer instrumentation";
+#else
+  pthread_attr_t attr;
+  ASSERT_EQ(pthread_attr_init(&attr), 0);
+  ASSERT_EQ(pthread_attr_setstacksize(&attr, 128 * 1024), 0);
+  pthread_t worker;
+  std::exception_ptr failure;
+  auto run = [](void* result) -> void* {
+    try {
+      (void)solve("newton", "anisotropic");
+      (void)solve("newton", "isotropised");
+    } catch (...) {
+      *static_cast<std::exception_ptr*>(result) = std::current_exception();
+    }
+    return nullptr;
+  };
+  ASSERT_EQ(pthread_create(&worker, &attr, run, &failure), 0);
+  pthread_attr_destroy(&attr);
+  ASSERT_EQ(pthread_join(worker, nullptr), 0);
+  if (failure) std::rethrow_exception(failure);
+#endif
+}
