@@ -176,6 +176,8 @@ The graph solver foundation also supports the opt-in `self_consistent_residual` 
 
 ## 7. Gradient-based solution of the self-consistent scheme (SCS)
 
+For a continuous derivation of the SCS equations, every local partial, the scaled Newton update, and converged sensitivities, see [Self-consistent homogenization: derivatives and Newton solution](scs-newton.md).
+
 **Implementation status:** `self_consistent_residual` connects the SCS equations to a standard graph `system`, supporting analytical Newton and finite-difference Newton. The existing `self_consistent` kernel still uses relaxed Picard iteration. Here, “gradient-based” means using the residual's derivative (Jacobian) in Newton's method.
 
 ### 7.1 Residual and the current iteration

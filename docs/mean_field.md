@@ -118,7 +118,9 @@ One update gives the converged tangent; the kernel uses relaxed Picard iteration
 For analytical Newton, use the separate `self_consistent_residual` material connected to a rank-four,
 minor-symmetric unknown of a graph `system`. Its local partials include the reference-medium derivative of
 Hill's polarization tensor; the derivative graph assembles the Newton Jacobian and implicit sensitivities.
-Both reference choices use Hill quadrature in this path. See [the SCS equations, implementation, and JSON
+Both reference choices use Hill quadrature in this path. The [SCS mathematical derivation](scs-newton.md)
+covers the polarization gradient, complete residual Jacobian, Newton update, derivative graph, and implicit
+sensitivities. See also [the implementation and JSON
 configuration](tensor-spaces.md#7-gradient-based-solution-of-the-self-consistent-scheme-scs). The existing
 kernel interface continues to use Picard; the new graph path is opt-in.
 
