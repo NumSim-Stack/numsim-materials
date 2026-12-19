@@ -28,6 +28,7 @@
 #include "numsim-materials/core/derivative_kernels.h"
 #include "numsim-materials/core/derivatives.h"
 #include "numsim-materials/core/errors.h"
+#include "numsim-materials/core/initial_guess_cache.h"
 #include "numsim-materials/core/property_traits.h"
 #include "numsim-materials/core/property.h"
 #include "numsim-materials/core/history_property.h"
@@ -114,6 +115,10 @@ public:
     route_to_writers(interfaces);
     index_partials(interfaces);
     plan_systems();
+    m_initial_guesses.clear();
+    for (auto* mat : interfaces)
+      if (auto* cache = dynamic_cast<initial_guess_cache*>(mat))
+        m_initial_guesses.push_back(cache);
   }
 
   /// Run the callbacks still to run, in topological order: a constant one only until it has run. A residual system
@@ -201,8 +206,15 @@ public:
       hp->commit();
   }
 
+  /// Host resets can switch integration points even when no history is stored.
+  void discard_initial_guesses() noexcept {
+    for (auto* cache : m_initial_guesses)
+      cache->discard_initial_guess();
+  }
+
   /// Restores the history and clears a failed update.
   void revert() {
+    discard_initial_guesses();
     m_failed = false;
     for (auto* hp : m_history_properties)
       hp->revert();
@@ -210,6 +222,7 @@ public:
 
   /// revert() of the histories a callback fills: host-bound ones keep their new value.
   void revert_produced() {
+    discard_initial_guesses();
     m_failed = false;
     for (auto* hp : m_history_properties)
       if (!m_host_bound.contains(hp))
@@ -246,6 +259,7 @@ public:
       throw std::logic_error("restore(): the checkpoint was taken from another context");
     if (cp.m_bytes.size() != m_history_properties.size())
       throw std::logic_error("restore(): the checkpoint holds a different number of history properties");
+    discard_initial_guesses();
     m_failed = true; // a throw while deserializing leaves the history partly restored
     for (auto const& [hp, bytes] : std::views::zip(m_history_properties, cp.m_bytes)) {
       std::istringstream in{bytes};
@@ -1870,6 +1884,7 @@ private:
   mutable std::unordered_map<const property_base*, std::unordered_set<property_base*>> m_upstream; ///< upstream_of() cache
   std::unordered_set<const property_base*> m_unread;                             ///< on-demand outputs no material reads
   std::unordered_set<const property_base*> m_stateful;                           ///< outputs declared stateful()
+  std::vector<initial_guess_cache*> m_initial_guesses;
   std::vector<property_base*> m_history_properties;
   using declaration = typename material_interface_type::constant_declaration;
   std::unordered_set<const property_base*> m_constant;

@@ -12,7 +12,7 @@ Both [global](../../include/numsim-materials/materials/mean_field_composite_glob
 
 ![Shared trial, medium, residual and convergence check with distinct Newton and Picard steps](solve.svg)
 
-The first solve starts at the Voigt stiffness. Later solves use the last converged effective stiffness, expressed as a correction to the current Voigt average. A failed update reverts the private context and preserves the previous successful estimate.
+The first solve starts at the Voigt stiffness. Later solves use the last converged effective stiffness, expressed as a correction to the current Voigt average. A failed inner update reverts the private context and preserves the previous successful estimate. The outer property engine discovers the optional `initial_guess_cache` interface at finalisation. An outer reset or history restore clears the estimate without rebuilding the graph. A UMAT thread can therefore reuse its context across integration points without passing one point’s initial guess to another.
 
 * With `"reference": "isotropised"`, the [residual](../../include/numsim-materials/materials/self_consistent_residual.h) projects the trial stiffness onto bulk and shear moduli. Both the reference stiffness and Hill tensors depend directly on these two scalars. Each fixed shape supplies two [analytical Eshelby coefficients](../../include/numsim-materials/mean_field/eshelby_polarisation.h) at binding.
 * With `"reference": "anisotropic"`, the trial stiffness is the reference. The Hill tensors and their requested derivatives use the same integration nodes.

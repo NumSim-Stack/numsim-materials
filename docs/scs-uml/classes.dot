@@ -4,6 +4,7 @@ digraph scs {
   edge [fontname="DejaVu Sans",fontsize=10,color="#50677d",fontcolor="#27435b",arrowsize=.8]
   global [label="{mean_field_composite_global|+ compute()\l}"]
   local [label="{mean_field_strain|+ compute_concentrations()\l+ compute_strains()\l}"]
+  cache [label="{«interface»  initial_guess_cache|+ discard_initial_guess()\l}"]
   kernel [label="{«abstract»  kernel|+ bind(names)\l+ concentrations(phases, A)\l}"]
   base [label="{«abstract»  kernel_base|# settings()\l}"]
   scs [label="{self_consistent|+ bind(names)\l+ concentrations(phases, A)\l}",fillcolor="#bee9e1"]
@@ -31,6 +32,7 @@ digraph scs {
   edge [arrowtail=empty]
   kernel -> base
   base -> scs
+  {global local scs} -> cache [dir=forward,arrowhead=empty,style=dashed]
   solver -> control [dir=forward,arrowhead=empty,style=dashed]
   edge [dir=forward,arrowhead=vee,style=dashed]
   engine -> control [label=" consults"]
