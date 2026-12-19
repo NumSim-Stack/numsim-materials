@@ -2,6 +2,7 @@
 #define JSON_MATERIAL_FACTORY_H
 
 #include <algorithm>
+#include <functional>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -15,6 +16,12 @@
 #include "numsim-materials/io/object_readers.h"
 
 namespace numsim::materials {
+
+struct json_creation_options {
+  bool reject_unknown_keys{false};
+  /// Report the sorted names of applied defaults for each created material.
+  std::function<void(std::string const&, std::vector<std::string> const&)> defaults;
+};
 
 namespace detail {
 
@@ -58,7 +65,7 @@ inline std::string suggest_type(const std::vector<std::string>& known,
 
 template<typename Traits, typename JsonType>
 material_interface<Traits>& create_expanded(material_context<Traits>& ctx, const JsonType& json,
-                                            const std::string& type, const std::string& where);
+                                            const std::string& type, const std::string& where, json_creation_options const& options);
 
 } // namespace detail
 
@@ -76,7 +83,7 @@ material_interface<Traits>& create_expanded(material_context<Traits>& ctx, const
 template<typename Traits, typename JsonType>
 material_interface<Traits>& create_from_json(
     material_context<Traits>& ctx,
-    const JsonType& json)
+    const JsonType& json, json_creation_options const& options = {})
 {
   using parameter_handler = typename Traits::ParameterHandler;
   using adapter = json_adapter<JsonType>;
@@ -107,7 +114,7 @@ material_interface<Traits>& create_from_json(
 
   const auto& expansions = json_expansion_registry<JsonType>::instance();
   if (expansions.contains(type_name))
-    return detail::create_expanded(ctx, json, type_name, where);
+    return detail::create_expanded(ctx, json, type_name, where, options);
 
   if (!factory.contains(type_name)) { // almost always a typo: offer the closest registered name
     auto known = factory.registered_types();
@@ -122,8 +129,16 @@ material_interface<Traits>& create_from_json(
   parameter_handler params;
   try { // reader failures and the material's own checks name the entry too
     auto readers = make_default_json_registry<JsonType>();
+    readers.reject_unknown_keys = options.reject_unknown_keys;
     add_object_readers<Traits>(readers); // "kernel", "shapes": objects with their own schema
     json_to_parameters(json, schema, params, readers);
+    if (options.defaults) {
+      std::vector<std::string> names;
+      for (auto const& [key, parameter] : schema)
+        if (!adapter::contains(json, key) && params.contains(key)) names.push_back(key);
+      std::ranges::sort(names);
+      options.defaults(params.template get<std::string>("name"), names);
+    }
     return ctx.create(type_name, params);
   } catch (const std::invalid_argument& e) {
     throw std::invalid_argument(located(e));
@@ -138,10 +153,10 @@ namespace detail {
 /// The entries of a registered expansion, created in turn; the one named like the entry is returned.
 template<typename Traits, typename JsonType>
 material_interface<Traits>& create_expanded(material_context<Traits>& ctx, const JsonType& json,
-                                            const std::string& type, const std::string& where) {
+                                            const std::string& type, const std::string& where, json_creation_options const& options) {
   std::vector<JsonType> entries;
   try {
-    entries = json_expansion_registry<JsonType>::instance().expand(type, json);
+    entries = json_expansion_registry<JsonType>::instance().expand(type, json, options.reject_unknown_keys);
   } catch (const std::invalid_argument& e) {
     throw std::invalid_argument(std::string{e.what()} + where);
   }
@@ -150,7 +165,7 @@ material_interface<Traits>& create_expanded(material_context<Traits>& ctx, const
   material_interface<Traits>* head = nullptr;
   for (const auto& entry : entries) {
     try {
-      auto& material = create_from_json(ctx, entry);
+      auto& material = create_from_json(ctx, entry, options);
       if (material.name() == name) head = &material;
     } catch (const std::invalid_argument& e) {
       throw std::invalid_argument(e.what() + from);

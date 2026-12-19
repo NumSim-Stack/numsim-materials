@@ -70,6 +70,7 @@ public:
   /// type (vector_newton's "zero_blocks", weighted_sum's "terms") must each report under their own name.
   using reader_fn = std::function<std::any(const JsonType&, const std::string&)>;
   using adapter = json_adapter<JsonType>;
+  bool reject_unknown_keys{false};
 
   /// Register a type with default JSON conversion (json.get<T>() → std::any).
   template<typename T>
@@ -371,8 +372,14 @@ void json_to_parameters(
     schema_keys.insert(key);
 
   adapter::for_each_key(json, [&](const std::string& key) {
-    if (key != "type" && !schema_keys.contains(key))
+    if (key != "type" && !schema_keys.contains(key)) {
+      if (registry.reject_unknown_keys) {
+        std::string known;
+        for (auto const& [name, parameter] : schema) known += " " + name;
+        throw std::invalid_argument("unknown parameter '" + key + "'; schema parameters:" + known);
+      }
       std::println(stderr, "  warning: unknown parameter '{}' in JSON (not in schema)", key);
+    }
   });
 
   // Read + insert + validate in one call
