@@ -186,7 +186,7 @@ fibres of equal Poisson's ratio both give the rule of mixtures along the fibres.
 The automatic sphere rule uses 1,015 directions. The tilted-sphere convergence results above motivate
 degree 77 for a general medium. Compare a cheaper explicit degree against it for your own material.
 
-The `scs_first` benchmark measures the first kernel solve after binding. The [validation study](scs-validation/README.md) compares both methods on an explicit graph with full steps and a fixed Voigt seed.
+The `scs_first` benchmark measures the first kernel solve after binding for both methods. Its arguments identify the aspect ratio, reference (1 for isotropised) and method (1 for Newton). The [validation study](scs-validation/README.md) compares both methods on an explicit graph with full steps and a fixed Voigt seed.
 
 The `scs_hill` benchmark isolates the cost of the value and full tmech derivative at degrees 41 and 77.
 A singular or nonfinite acoustic matrix raises a cutback with the zero-based direction index.
