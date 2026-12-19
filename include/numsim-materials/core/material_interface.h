@@ -144,7 +144,7 @@ public:
   template <typename T>
   void set_parameter(std::string const& key,
                      std::type_identity_t<T> const& value) {
-    if (m_evaluating && *m_evaluating)
+    if (m_running || (m_evaluating && *m_evaluating))
       throw std::logic_error("set_parameter(): called during evaluation");
     // The identity is cached in m_name and used as the registry key, so a write
     // here would leave the parameter disagreeing with both.

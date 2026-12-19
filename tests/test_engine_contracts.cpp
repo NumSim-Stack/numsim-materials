@@ -58,6 +58,43 @@ TEST(EngineContracts, ExternalWritesAreVisibleAfterEveryUpdate) {
   EXPECT_THROW(ctx.set_external("total", "stress", eps), std::invalid_argument);
 }
 
+class parameter_write_probe final : public nm::material_base<parameter_write_probe, policy> {
+  using base = nm::material_base<parameter_write_probe, policy>;
+
+public:
+  template <typename... Args>
+  explicit parameter_write_probe(Args&&... args)
+      : base(std::forward<Args>(args)...), m_value(base::add_output<T>("value")) {
+    base::add_callback(&parameter_write_probe::compute, m_value);
+  }
+
+  nm::material_interface<policy>* target{};
+
+private:
+  void compute() { target->set_parameter<T>("K", 200.0); }
+
+  T& m_value;
+};
+
+TEST(EngineContracts, ParameterWriteFromAnotherMaterialsCallbackIsRejected) {
+  ctx_type ctx;
+  param_type strain_parameters, elastic_parameters, probe_parameters;
+  strain_parameters.insert<std::string>("name", "strain");
+  elastic_parameters.insert<std::string>("name", "elastic");
+  elastic_parameters.insert<std::string>("strain_producer_name", "strain");
+  elastic_parameters.insert<T>("K", 100.0);
+  elastic_parameters.insert<T>("G", 40.0);
+  probe_parameters.insert<std::string>("name", "probe");
+  ctx.create<nm::external_strain_source<policy>>(strain_parameters);
+  auto& elastic = ctx.create<nm::linear_elasticity<policy>>(elastic_parameters);
+  auto& probe = ctx.create<parameter_write_probe>(probe_parameters);
+  probe.target = &elastic;
+  ctx.finalize();
+  EXPECT_THROW(ctx.update(), std::logic_error);
+  ctx.revert();
+  EXPECT_NO_THROW(elastic.set_parameter<T>("K", 120.0));
+}
+
 /// The stresses of four steps, the stiffness changed by set_parameter() before the third.
 std::vector<tensor2> run(ctx_type &ctx, nm::external_strain_source<policy> &strain) {
   std::vector<tensor2> stresses;
