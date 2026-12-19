@@ -489,6 +489,7 @@ TEST(CalculiXInterface, IndexesStateByElementAndIntegrationPoint) {
   // Past yield, so state accumulates. TENSORIAL: shear is half the engineering.
   const T de[6] = {0.01, -0.0025, 0.0, 0.0025, 0.0, 0.0};
   constexpr int steps = 40;
+  constexpr T dt = 1.0;
 
   // --- CalculiX path, full arrays, driven at (iel=2, iint=3). ---
   std::vector<T> st_old(total, 0.0), st_new(total, 0.0);
@@ -503,6 +504,8 @@ TEST(CalculiXInterface, IndexesStateByElementAndIntegrationPoint) {
       emec[i] = emec0[i] + de[i];
     }
     clx_call c;
+    c.dtime = dt;
+    c.time = (s + 1) * dt;
     c.iel = iel;
     c.iint = iint;
     c.mi1 = mi1;
@@ -522,7 +525,7 @@ TEST(CalculiXInterface, IndexesStateByElementAndIntegrationPoint) {
   for (int i = 0; i < 6; ++i) dstran[i] = (i < 3 ? 1.0 : 2.0) * de[i];
   for (int s = 0; s < steps; ++s) {
     call_umat_reference("J2REF", ref_stress, ref_statev.data(), ref_ddsdde,
-                        stran, dstran, nstatv, nullptr, 0);
+                        stran, dstran, nstatv, nullptr, 0, s * dt, dt);
     for (int i = 0; i < 6; ++i) stran[i] += dstran[i];
   }
 
