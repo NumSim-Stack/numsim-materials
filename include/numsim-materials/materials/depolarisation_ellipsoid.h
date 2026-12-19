@@ -36,7 +36,11 @@ public:
     return para;
   }
 
-  [[nodiscard]] tensor2 shape() const { return eshelby::depolarisation(m_semi_axes[0], m_semi_axes[1], m_semi_axes[2]); }
+  [[nodiscard]] tensor2 shape() const {
+    if (m_semi_axes.size() != 3)
+      throw std::invalid_argument(base::name() + ": semi_axes takes three components");
+    return eshelby::depolarisation(m_semi_axes[0], m_semi_axes[1], m_semi_axes[2]);
+  }
 
 private:
   std::vector<value_type> const &m_semi_axes;

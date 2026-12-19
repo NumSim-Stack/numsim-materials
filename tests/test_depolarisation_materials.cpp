@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <tmech/tmech.h>
 #include "numsim-materials/core/elastic_constants.h"
@@ -81,6 +82,28 @@ TEST(DepolarisationMaterials, RejectsInvalidGeometry) {
     p.insert<std::vector<T>>("semi_axes", {1, 1});
     EXPECT_THROW(make<nm::depolarisation_ellipsoid<policy>>(ctx, p, "e"), std::invalid_argument);
   }
+}
+
+TEST(DepolarisationMaterials, ValidatesAxesAfterParameterChanges) {
+  using material = nm::depolarisation_ellipsoid<policy>;
+  ctx_type ctx;
+  param_type p;
+  p.insert<std::vector<T>>("semi_axes", {3, 2, 1});
+  make<material>(ctx, p, "ellipsoid");
+  auto &ellipsoid = dynamic_cast<material &>(*ctx.find("ellipsoid"));
+  for (auto const &axes : {std::vector<T>{}, std::vector<T>{1, 2},
+                           std::vector<T>{1, 2, 3, 4}, std::vector<T>{0, 1, 1},
+                           std::vector<T>{std::numeric_limits<T>::quiet_NaN(), 1, 1}}) {
+    ellipsoid.set_parameter<std::vector<T>>("semi_axes", axes);
+    if (axes.size() != 3)
+      EXPECT_THROW(ctx.update(), std::invalid_argument);
+    else
+      EXPECT_THROW(ctx.update(), std::domain_error);
+    ctx.revert();
+  }
+  ellipsoid.set_parameter<std::vector<T>>("semi_axes", {std::numeric_limits<T>::infinity(), 2, 1});
+  EXPECT_NO_THROW(ctx.update());
+  EXPECT_NEAR(tmech::trace(ctx.get<tensor2>("ellipsoid", "tensor")), 1, 1e-14);
 }
 
 TEST(DepolarisationMaterials, FromJson) {
