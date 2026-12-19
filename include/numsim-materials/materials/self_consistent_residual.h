@@ -133,7 +133,7 @@ private:
     T total{};
     for (std::size_t r = 0; r < m_phase.size(); ++r) {
       T const c = m_fraction[r]->get();
-      if (!std::isfinite(c) || c < 0)
+      if (!std::isfinite(c) || (!base::checking_perturbation() && c < 0))
         throw std::invalid_argument("self_consistent_residual: invalid volume fraction");
       total += c;
       m_C += c * m_phase[r]->get();
@@ -142,7 +142,10 @@ private:
         base::partial(m_C, *m_fraction[r]) = m_phase[r]->get();
       }
     }
-    if (std::abs(total - 1) > T{1e-10})
+    // Independent finite differences leave the simplex. Only the probe may
+    // evaluate this smooth extension; unperturbed updates always validate.
+    T const tolerance = std::max(T{1e-10}, T{4} * std::numeric_limits<T>::epsilon() * T(m_phase.size()));
+    if (!base::checking_perturbation() && std::abs(total - 1) > tolerance)
       throw std::invalid_argument("self_consistent_residual: volume fractions must sum to one");
     if (base::want_partials())
       base::partial(m_C, m_U) = m_scale * identity();

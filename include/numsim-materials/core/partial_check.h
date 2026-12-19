@@ -166,7 +166,7 @@ std::vector<std::string> check_partials(material_context<Traits>& ctx, std::stri
       for (std::size_t k{0}; k < block.cols(full_in); ++k) {
         for (auto [step, values] : {std::pair{h, &plus}, std::pair{-h, &minus}}) {
           on_exit restore{block.perturb(*source, k, step, full_in)};
-          run();
+          mat->run_perturbed(run);
           block.pack_output(values->data(), full_out);
         }
         T error{0}, size{scale}, output{0};
