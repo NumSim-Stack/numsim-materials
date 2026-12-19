@@ -55,6 +55,7 @@ public:
     auto p = base::add_callback(&self_consistent_residual::polarisation, m_P).reads(m_B);
     for (auto out : m_P)
       p.partials(*out, m_B);
+    p.fills_partials(&self_consistent_residual::polarisation_partials);
     for (std::size_t r = 0; r < m_T.size(); ++r)
       base::add_callback([this, r] { dilute(r); }, *m_T[r]).reads(m_B, *m_P[r], *m_phase[r]).partials(*m_T[r], m_B, *m_P[r], *m_phase[r]);
     base::add_callback(&self_consistent_residual::normalize, m_N).reads(m_T, m_fraction).partials(m_N, m_T, m_fraction);
@@ -94,17 +95,17 @@ private:
         throw std::invalid_argument("self_consistent_residual: invalid volume fraction");
       total += c;
       m_C += c * m_phase[r]->get();
-      if (base::want_partials()) {
+      if (base::want_partial(m_C, *m_phase[r]))
         mean_field::sandwich_derivative(base::partial(m_C, *m_phase[r]), I(), I(), c);
+      if (base::want_partial(m_C, *m_fraction[r]))
         base::partial(m_C, *m_fraction[r]) = m_phase[r]->get();
-      }
     }
     // Independent finite differences leave the simplex. Only the probe may
     // evaluate this smooth extension; unperturbed updates always validate.
     T const tolerance = std::max(T{1e-10}, T{4} * std::numeric_limits<T>::epsilon() * T(m_phase.size()));
     if (!base::checking_perturbation() && std::abs(total - 1) > tolerance)
       throw std::invalid_argument("self_consistent_residual: volume fractions must sum to one");
-    if (base::want_partials())
+    if (base::want_partial(m_C, m_U))
       mean_field::sandwich_derivative(base::partial(m_C, m_U), I(), I(), m_scale);
   }
   void reference() {
@@ -122,13 +123,20 @@ private:
   void polarisation() {
     for (std::size_t r = 0; r < m_P.size(); ++r) {
       auto const first = m_rules.first(r);
-      if (first != r) {
-        *m_P[r] = *m_P[first];
-        if (base::want_partials()) base::partial(*m_P[r], m_B) = base::partial(*m_P[first], m_B);
-      } else if (base::want_partials()) {
-        polarisation::hill_with_derivative_into<T>(m_rules[r], m_B, *m_P[r], base::partial(*m_P[r], m_B));
+      *m_P[r] = first == r ? polarisation::hill<T>(m_rules[r], m_B) : *m_P[first];
+    }
+  }
+  void polarisation_partials() {
+    // Leave the published P unchanged when differentiating after convergence.
+    for (std::size_t r = 0; r < m_P.size(); ++r) {
+      if (!base::want_partial(*m_P[r], m_B))
+        continue;
+      auto const first = m_rules.first(r);
+      auto &dP = base::partial(*m_P[r], m_B);
+      if (first != r && base::want_partial(*m_P[first], m_B)) {
+        dP = base::partial(*m_P[first], m_B);
       } else {
-        *m_P[r] = polarisation::hill<T>(m_rules[r], m_B);
+        polarisation::hill_derivative_into<T>(m_rules[r], m_B, dP);
       }
     }
   }
@@ -138,9 +146,12 @@ private:
     Tr = mean_field::dilute_from_hill(*m_P[r], D);
     if (!base::want_partials()) return;
     auto const TP = product(Tr, *m_P[r]);
-    mean_field::sandwich_derivative(base::partial(Tr, m_B), TP, Tr);
-    mean_field::sandwich_derivative(base::partial(Tr, *m_P[r]), Tr, product(D, Tr), T{-1});
-    mean_field::sandwich_derivative(base::partial(Tr, *m_phase[r]), TP, Tr, T{-1});
+    if (base::want_partial(Tr, m_B))
+      mean_field::sandwich_derivative(base::partial(Tr, m_B), TP, Tr);
+    if (base::want_partial(Tr, *m_P[r]))
+      mean_field::sandwich_derivative(base::partial(Tr, *m_P[r]), Tr, product(D, Tr), T{-1});
+    if (base::want_partial(Tr, *m_phase[r]))
+      mean_field::sandwich_derivative(base::partial(Tr, *m_phase[r]), TP, Tr, T{-1});
   }
   void normalize() {
     tensor4 M;
@@ -150,8 +161,10 @@ private:
     if (!base::want_partials())
       return;
     for (std::size_t r = 0; r < m_T.size(); ++r) {
-      mean_field::sandwich_derivative(base::partial(m_N, *m_T[r]), m_N, m_N, -m_fraction[r]->get());
-      base::partial(m_N, *m_fraction[r]) = -product(product(m_N, *m_T[r]), m_N);
+      if (base::want_partial(m_N, *m_T[r]))
+        mean_field::sandwich_derivative(base::partial(m_N, *m_T[r]), m_N, m_N, -m_fraction[r]->get());
+      if (base::want_partial(m_N, *m_fraction[r]))
+        base::partial(m_N, *m_fraction[r]) = -product(product(m_N, *m_T[r]), m_N);
     }
   }
   void concentration(std::size_t r) {
@@ -169,12 +182,15 @@ private:
       if (!base::want_partials())
         continue;
       T const factor = -m_fraction[r]->get() / m_scale;
-      base::partial(m_R, *m_fraction[r]) = -CA / m_scale;
-      mean_field::sandwich_derivative(base::partial(m_R, *m_phase[r]), I(), *m_A[r], factor);
-      mean_field::sandwich_derivative(base::partial(m_R, *m_A[r]), m_phase[r]->get(), I(), factor);
+      if (base::want_partial(m_R, *m_fraction[r]))
+        base::partial(m_R, *m_fraction[r]) = -CA / m_scale;
+      if (base::want_partial(m_R, *m_phase[r]))
+        mean_field::sandwich_derivative(base::partial(m_R, *m_phase[r]), I(), *m_A[r], factor);
+      if (base::want_partial(m_R, *m_A[r]))
+        mean_field::sandwich_derivative(base::partial(m_R, *m_A[r]), m_phase[r]->get(), I(), factor);
     }
     m_R /= m_scale;
-    if (base::want_partials())
+    if (base::want_partial(m_R, m_C))
       mean_field::sandwich_derivative(base::partial(m_R, m_C), I(), I(), T{1} / m_scale);
   }
 

@@ -141,12 +141,12 @@ auto acoustic_inverse(tmech::tensor<T, 3, 2> K, std::size_t index) {
 }
 
 template<bool Differentiate, class T>
-void evaluate(std::span<node<T> const> rule, medium<T> const& C, medium<T>& P, gradient<T>* dP) {
+void evaluate(std::span<node<T> const> rule, medium<T> const& C, medium<T>* P, gradient<T>* dP) {
   using tensor2 = tmech::tensor<T, 3, 2>;
   using tensor4 = medium<T>;
   tensor4 const Ct{tmech::basis_change<tmech::sequence<1, 3, 2, 4>>(C)};
   auto const& Is{sym_identity<T, 3>()};
-  P.fill(0);
+  if (P) P->fill(0);
   if constexpr (Differentiate) dP->fill(0);
   for (std::size_t i = 0; i < rule.size(); ++i) {
     auto const& [xi, w] = rule[i];
@@ -156,23 +156,23 @@ void evaluate(std::span<node<T> const> rule, medium<T> const& C, medium<T>& P, g
       tensor4 const X{tmech::otimesu(N, xx)};
       tensor4 const G{tmech::dcontract(Is, tensor4{tmech::dcontract(X, Is)})};
       tensor4 const weighted{w * G};
-      P += weighted;
+      if (P) *P += weighted;
       // dP_ijklmnop -= w G_ijmn G_opkl, with no major symmetry assumption.
       tensor4 const right{tmech::basis_change<tmech::sequence<3, 4, 1, 2>>(G)};
       *dP -= tmech::outer_product<tmech::sequence<1, 2, 5, 6>, tmech::sequence<3, 4, 7, 8>>(weighted, right);
     } else {
-      P += w * tmech::otimesu(N, xx);
+      *P += w * tmech::otimesu(N, xx);
     }
   }
   if constexpr (!Differentiate)
-    P = tmech::dcontract(Is, tensor4{tmech::dcontract(P, Is)});
+    *P = tmech::dcontract(Is, tensor4{tmech::dcontract(*P, Is)});
 }
 } // namespace detail
 
 template<class T>
 [[nodiscard]] detail::medium<T> hill(std::span<node<T> const> rule, detail::medium<T> const& C) {
   detail::medium<T> P;
-  detail::evaluate<false, T>(rule, C, P, nullptr);
+  detail::evaluate<false, T>(rule, C, &P, nullptr);
   return P;
 }
 
@@ -180,7 +180,12 @@ template<class T>
 template<class T>
 void hill_with_derivative_into(std::span<node<T> const> rule, detail::medium<T> const& C,
                                detail::medium<T>& P, detail::gradient<T>& dP) {
-  detail::evaluate<true, T>(rule, C, P, &dP);
+  detail::evaluate<true, T>(rule, C, &P, &dP);
+}
+
+template<class T>
+void hill_derivative_into(std::span<node<T> const> rule, detail::medium<T> const& C, detail::gradient<T>& dP) {
+  detail::evaluate<true, T>(rule, C, nullptr, &dP);
 }
 
 template<class T>
