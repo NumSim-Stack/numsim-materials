@@ -11,6 +11,8 @@ report.json
                file, a file included twice is merged once
   parameters   values; every string "$name" in the document is replaced by parameters.name (name: letters,
                digits, _; other strings starting with $, such as "$\\sigma$", stay text)
+  plugins      material plugins (shared libraries) loaded before the model is built, relative to the
+               file that lists them; their materials are then types of the model like built-in ones
   derived      expressions of the parameters ("E": "9 * K * G / (3 * K + G)")
   model        the material graph, a json_model document {"materials": [...]}
   point        strain_source (or deformation_gradient_source), stress_source; optional tangent_source,

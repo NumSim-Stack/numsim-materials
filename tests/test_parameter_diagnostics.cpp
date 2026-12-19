@@ -6,6 +6,7 @@
 #include "numsim-materials/default_materials.h"
 #include "numsim-materials/io/json_material_factory.h"
 #include "numsim-materials/materials/linear_elasticity.h"
+#include "test_support.h"
 
 namespace {
 
@@ -135,6 +136,102 @@ TEST(ParameterDiagnostics, AWrongParameterTypeIsNotABareBadAnyCast) {
   }
 }
 
+// --- The stored type of every declared parameter is checked at construction (#152) ---
+
+/// Declares "x", "label" and, without the helpers, "count" but reads none of them while it is built.
+template <typename Traits> class lazy final : public nm::material_base<lazy<Traits>, Traits> {
+public:
+  using base = nm::material_base<lazy<Traits>, Traits>;
+  using value_type = typename base::value_type;
+  using input_parameter_controller = typename base::input_parameter_controller;
+
+  template <typename... Args>
+  explicit lazy(Args &&...args) : base(std::forward<Args>(args)...), m_out(base::template add_output<value_type>("out")) {
+    base::add_callback(&lazy::compute, m_out).reads();
+  }
+
+  static input_parameter_controller parameters() {
+    input_parameter_controller para{base::parameters()};
+    nm::required<value_type>(para, "x");
+    nm::optional<std::string>(para, "label", std::string{});
+    para.template insert<int>("count").template add<nm::set_default>(1);
+    return para;
+  }
+
+  void compute() { m_out = base::template get_parameter<value_type>("x"); }
+
+private:
+  value_type &m_out;
+};
+
+/// The message of creating a lazy material with @p parameters, or "" if it was created.
+std::string lazy_error(std::initializer_list<nm::test::parameter<ctx_type>> parameters) {
+  ctx_type ctx;
+  try {
+    nm::test::add<lazy<policy>>(ctx, "lazy", parameters);
+    return "";
+  } catch (const std::exception &e) {
+    return e.what();
+  }
+}
+
+TEST(ParameterDiagnostics, AWrongTypeIsCaughtAtConstructionEvenIfNotReadThere) {
+  for (auto const &[msg, key] : {std::pair{lazy_error({{"x", 1}}), "'x' is not a real number"},
+                                 std::pair{lazy_error({{"x", 1.0}, {"label", 3}}), "'label' is not a string"},
+                                 std::pair{lazy_error({{"x", 1.0}, {"count", 2.0}}), "'count' is not an integer"}}) {
+    ASSERT_FALSE(msg.empty()) << key << ": the wrong type was accepted";
+    EXPECT_NE(msg.find(key), std::string::npos) << msg;
+  }
+}
+
+TEST(ParameterDiagnostics, TheRightTypesStillBuild) {
+  EXPECT_EQ(lazy_error({{"x", 1.0}}), "");
+  EXPECT_EQ(lazy_error({{"x", 1.0}, {"label", "a"}, {"count", 2}}), "");
+}
+
+/// The message of creating a linear_elasticity "elastic" with @p parameters, or "" if it was created.
+std::string elastic_error(std::initializer_list<nm::test::parameter<ctx_type>> parameters) {
+  ctx_type ctx;
+  try {
+    nm::test::add<nm::linear_elasticity<policy>>(ctx, "elastic", parameters);
+    return "";
+  } catch (const std::invalid_argument &e) {
+    return e.what();
+  }
+}
+
+// the check at construction words a wrong type as get_parameter() does (#65)
+TEST(ParameterDiagnostics, AWrongTypeAtConstructionReadsAsInGetParameter) {
+  EXPECT_EQ(elastic_error({{"strain_producer_name", "stepper"}, {"K", 166}, {"G", 76.92}}),
+            "material 'elastic': parameter 'K' is not a real number as this material reads it "
+            "(a whole number written without a decimal point is the usual cause)");
+}
+
+TEST(ParameterDiagnostics, EveryMissingAndWronglyTypedParameterIsReportedSorted) {
+  EXPECT_EQ(elastic_error({{"K", 166}, {"G", 77}}),
+            "material 'elastic': missing 1 required parameter(s): 'strain_producer_name'; "
+            "parameter 'G' is not a real number as this material reads it; "
+            "parameter 'K' is not a real number as this material reads it "
+            "(a whole number written without a decimal point is the usual cause)");
+}
+
+TEST(ParameterDiagnostics, ANameOfTheWrongTypeIsNotABareBadAnyCast) {
+  ctx_type ctx;
+  param_type p;
+  p.insert<int>("name", 3);
+  p.insert<std::string>("strain_producer_name", "stepper");
+  p.insert<T>("K", T{166});
+  p.insert<T>("G", T{76.92});
+  try {
+    ctx.create<nm::linear_elasticity<policy>>(p);
+    FAIL() << "a numeric name was accepted";
+  } catch (const std::invalid_argument &e) {
+    EXPECT_NE(std::string{e.what()}.find("parameter 'name' is not a string"), std::string::npos) << e.what();
+  } catch (const std::bad_any_cast &) {
+    FAIL() << "a numeric name surfaces as std::bad_any_cast";
+  }
+}
+
 // --- Same C++ type, different parameters (#66) ---
 
 // weighted_sum's terms and vector_newton's zero_blocks are one C++ type and used to share one message
@@ -157,8 +254,43 @@ TEST(ParameterDiagnostics, AMissingRequiredParameterNamesTheEntry) {
   const json entry = {{"type", "linear_elasticity"}, {"name", "el"}, {"strain_producer_name", "s"}, {"K", 1.0}}; // no G
   const auto msg = error_from(entry);
   ASSERT_FALSE(msg.empty()) << "a material without a required parameter was created";
-  EXPECT_NE(msg.find("required"), std::string::npos) << msg; // the names of the parameters go to the log, not what()
+  EXPECT_NE(msg.find("required"), std::string::npos) << msg;
+  EXPECT_NE(msg.find("'G'"), std::string::npos) << "the missing parameter is not named: " << msg;
   EXPECT_NE(msg.find("\"el\""), std::string::npos) << "the material's own check does not name the entry: " << msg;
+}
+
+// #153: every missing parameter is named in what(), on both paths
+TEST(ParameterDiagnostics, EveryMissingRequiredParameterIsNamedFromJson) {
+  const auto msg = error_from({{"type", "linear_elasticity"}, {"name", "el"}});
+  for (auto const *name : {"'K'", "'G'", "'strain_producer_name'"})
+    EXPECT_NE(msg.find(name), std::string::npos) << name << " is not named: " << msg;
+}
+
+TEST(ParameterDiagnostics, EveryMissingRequiredParameterIsNamedFromCpp) {
+  ctx_type ctx;
+  param_type p;
+  p.insert<std::string>("name", "el");
+  try {
+    ctx.create<nm::linear_elasticity<policy>>(p);
+    FAIL() << "a material without its required parameters was created";
+  } catch (const std::invalid_argument &e) {
+    const std::string msg{e.what()};
+    EXPECT_NE(msg.find("missing 3 required parameter(s): 'G' 'K' 'strain_producer_name'"), std::string::npos) << msg;
+  }
+}
+
+// a missing name is one of the missing parameters, not a "Key name not found" before the others are checked
+TEST(ParameterDiagnostics, AMissingNameIsNamedWithTheOtherMissingParameters) {
+  ctx_type ctx;
+  param_type p;
+  p.insert<std::string>("strain_producer_name", "s");
+  try {
+    ctx.create<nm::linear_elasticity<policy>>(p);
+    FAIL() << "a material without a name was created";
+  } catch (const std::invalid_argument &e) {
+    const std::string msg{e.what()};
+    EXPECT_NE(msg.find("missing 3 required parameter(s): 'G' 'K' 'name'"), std::string::npos) << msg;
+  }
 }
 
 TEST(ParameterDiagnostics, ANonStringNameIsReportedAsSuch) {

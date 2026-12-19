@@ -1,6 +1,7 @@
 #ifndef NUMSIM_MATERIALS_CORE_HISTORY_CODEC_H
 #define NUMSIM_MATERIALS_CORE_HISTORY_CODEC_H
 
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <string_view>
@@ -91,6 +92,20 @@ struct vector : reference_vector {
   template <class T>
   static tmech::tensor<T, 3, 1> rotate(tmech::tensor<T, 3, 1> const& v, tmech::tensor<T, 3, 2> const& R) {
     return tmech::tensor<T, 3, 1>{R * v};
+  }
+};
+
+/// Full spatial tensor history: all components, with every leg rotated.
+template <std::size_t Rank>
+struct full_spatial_tensor {
+  static_assert(Rank == 2 || Rank == 4);
+  static constexpr std::size_t width = Rank == 2 ? 9 : 81;
+  static constexpr std::string_view tag = "[full] [spatial]";
+  template <class T> static void read(tmech::tensor<T, 3, Rank>& v, T const* b) { std::copy_n(b, width, v.raw_data()); }
+  template <class T> static void write(tmech::tensor<T, 3, Rank> const& v, T* b) { std::copy_n(v.raw_data(), width, b); }
+  template <class T>
+  static tmech::tensor<T, 3, Rank> rotate(tmech::tensor<T, 3, Rank> const& v, tmech::tensor<T, 3, 2> const& R) {
+    return materials::rotate(v, R);
   }
 };
 

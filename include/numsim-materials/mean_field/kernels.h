@@ -1,6 +1,7 @@
 #ifndef NUMSIM_MATERIALS_MEAN_FIELD_KERNELS_H
 #define NUMSIM_MATERIALS_MEAN_FIELD_KERNELS_H
 
+#include <cmath>
 #include <ranges>
 #include <map>
 #include <memory>
@@ -12,12 +13,14 @@
 #include <vector>
 
 #include <tmech/tmech.h>
+#include "numsim-materials/core/elastic_constants.h"
 #include "numsim-materials/core/isotropize.h"
 #include "numsim-materials/core/object_spec.h"
 #include "numsim-materials/core/parameter_helpers.h"
+#include "numsim-materials/core/polarisation.h"
 #include "numsim-materials/core/tensor_identities.h"
 #include "numsim-materials/mean_field/kernel.h"
-#include "numsim-materials/mean_field/shapes.h"
+#include "numsim-materials/mean_field/self_consistent_kernel.h"
 #include "numsim-materials/core/errors.h"
 
 namespace numsim::materials::mean_field {
@@ -137,96 +140,6 @@ public:
     for (std::size_t r{1}; r < phases.size(); ++r)
       A[r] = tmech::dcontract(tensor4{A[r]}, A[0]);
   }
-};
-
-/// Every phase embedded in the effective medium C: T_r = (I + S_r(nu) : C^-1 : (C_r - C))^-1,
-/// A_r = T_r : (sum_s c_s T_s)^-1, C = sum_r c_r C_r : A_r, iterated to "tolerance" with relaxed steps from
-/// the last converged C (Voigt at first). S_r comes from the phase's shape at the Poisson's ratio of the
-/// isotropised C (exact for an isotropic C).
-///
-/// Parameters: "shapes" {phase: {"type": sphere | cylinder | spheroid | ellipsoid, ...}} for every phase,
-/// "relaxation" (0.5, in (0, 1]), "tolerance" (1e-10), "max_iterations" (100).
-template <typename Traits>
-class self_consistent final : public kernel_base<self_consistent<Traits>, Traits> {
-public:
-  using base = kernel_base<self_consistent<Traits>, Traits>;
-  using typename kernel<Traits>::value_type;
-  using typename kernel<Traits>::tensor4;
-  using spec = object_spec<typename base::parameter_handler>;
-
-  explicit self_consistent(typename base::parameter_handler p)
-      : base(std::move(p)), m_relaxation(base::template get<value_type>("relaxation")), m_tolerance(base::template get<value_type>("tolerance")),
-        m_max_iterations(base::template get<int>("max_iterations")) {
-    if (!(m_relaxation > 0 && m_relaxation <= 1))
-      throw std::invalid_argument("self_consistent: relaxation must lie in (0, 1]");
-    if (!(m_tolerance > 0))
-      throw std::invalid_argument("self_consistent: tolerance must be positive");
-    if (m_max_iterations < 1)
-      throw std::invalid_argument("self_consistent: max_iterations must be at least one");
-  }
-
-  static typename base::input_parameter_controller parameters() {
-    typename base::input_parameter_controller para;
-    required<std::map<std::string, spec>>(para, "shapes");
-    optional<value_type>(para, "relaxation", value_type{0.5});
-    optional<value_type>(para, "tolerance", value_type{1e-10});
-    optional<int>(para, "max_iterations", 100);
-    return para;
-  }
-
-  [[nodiscard]] kernel_needs needs() const noexcept override { return {true, false}; }
-
-  void bind(std::vector<std::string> const &names) override {
-    auto const &shapes{base::template get<std::map<std::string, spec>>("shapes")};
-    m_shapes.clear();
-    for (auto const &n : names) {
-      auto const it{shapes.find(n)};
-      if (it == shapes.end())
-        throw std::invalid_argument("self_consistent: no shape for phase '" + n + "'");
-      m_shapes.push_back(shape_registry<Traits>().make(it->second));
-    }
-  }
-
-  void concentrations(std::span<phase_view<value_type> const> phases, std::span<tensor4> A) override {
-    if (m_shapes.size() != phases.size())
-      throw std::logic_error("self_consistent: bind() the phase names first");
-    tensor4 C{m_C.value_or(tensor4{})};
-    if (!m_C)
-      for (auto const &p : phases)
-        C += p.fraction * *p.tangent;
-    std::vector<tensor4> T(phases.size());
-    value_type residual{0};
-    for (int it{0}; it < m_max_iterations; ++it) {
-      tensor4 const C_inv{tmech::inv(C)};
-      auto const [K, G]{isotropize(C)};
-      value_type const nu{(3 * K - 2 * G) / (2 * (3 * K + G))};
-      tensor4 T_sum;
-      for (auto const& [t, shape, phase] : std::views::zip(T, m_shapes, phases)) {
-        t = detail::dilute(shape->eshelby(nu), C_inv, C, *phase.tangent);
-        T_sum += phase.fraction * t;
-      }
-      tensor4 const T_inv{tmech::inv(T_sum)};
-      tensor4 C_new;
-      for (auto const& [a, t, phase] : std::views::zip(A, T, phases)) {
-        a = tmech::dcontract(t, T_inv);
-        C_new += phase.fraction * tmech::dcontract(*phase.tangent, a);
-      }
-      residual = tmech::norm(tensor4{C_new - C}) / tmech::norm(C_new);
-      if (residual <= m_tolerance) {
-        m_C = C_new;
-        return;
-      }
-      C = (1 - m_relaxation) * C + m_relaxation * C_new;
-    }
-    throw cutback_error(std::format("self_consistent: no convergence in {} iterations (residual {:g}, tolerance {:g})",
-                                         m_max_iterations, residual, m_tolerance));
-  }
-
-private:
-  value_type m_relaxation, m_tolerance;
-  int m_max_iterations;
-  std::vector<std::unique_ptr<shape<Traits>>> m_shapes;
-  std::optional<tensor4> m_C; ///< the last converged medium: a warm start, not history
 };
 
 } // namespace numsim::materials::mean_field

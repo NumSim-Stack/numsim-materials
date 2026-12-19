@@ -1,6 +1,7 @@
 // material_report <report.json> <output directory>
 // Writes resolved.json, graph.json, per case <case>.csv and <case>_iterations.csv, and per study
-// <study>_<steps>.csv (the study's case run with that many steps per segment).
+// <study>_<steps>.csv (the study's case run with that many steps per segment). The document's "plugins" are
+// loaded after the built-in materials, before the model is built; resolved.json lists them as {"file", "materials"}.
 // Exit code 0: all steps converged, 1: a case did not converge or failed numerically (the others still run),
 // 2: an input error, found before the first case runs.
 
@@ -20,6 +21,7 @@
 #include "numsim-materials/report/csv_sink.h"
 #include "numsim-materials/report/graph_description.h"
 #include "numsim-materials/report/report_json.h"
+#include "numsim-materials/report/report_plugins.h"
 #include "numsim-materials/report/report_spec.h"
 
 namespace {
@@ -29,7 +31,10 @@ using policy = numsim::materials::material_policy_default;
 using T = policy::value_type;
 
 nlohmann::json load(std::filesystem::path const &file) {
-  return r::resolve_report(r::detail::parse_file(file), file.parent_path());
+  auto doc = r::resolve_report(r::detail::parse_file(file), file.parent_path());
+  if (doc.contains("plugins"))
+    doc["plugins"] = r::load_plugins<policy>(doc);
+  return doc;
 }
 
 std::ofstream open_out(std::filesystem::path const &file) {

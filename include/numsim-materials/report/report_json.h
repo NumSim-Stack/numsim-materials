@@ -352,7 +352,7 @@ inline void check_report_keys(nlohmann::json const &doc) {
   detail::in_context("report", [&] {
     if (!doc.is_object())
       throw std::invalid_argument("a report document is a JSON object");
-    detail::require_known_keys(doc, {"include", "title", "notes", "parameters", "parameter_usage", "derived", "model",
+    detail::require_known_keys(doc, {"include", "plugins", "title", "notes", "parameters", "parameter_usage", "derived", "model",
                                      "point", "record", "cases", "figures", "checks", "studies"});
   });
 }

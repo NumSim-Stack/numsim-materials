@@ -1,5 +1,5 @@
 include(FetchContent)
-set(NUMSIM_CMAKE_TAG "v0.1.2" CACHE STRING "numsim-cmake version to fetch")
+set(NUMSIM_CMAKE_TAG "v0.1.4" CACHE STRING "numsim-cmake version to fetch")
 if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_NUMSIM-CMAKE AND EXISTS "${CMAKE_SOURCE_DIR}/../numsim-cmake/cmake/NumSimDependency.cmake")
     set(FETCHCONTENT_SOURCE_DIR_NUMSIM-CMAKE "${CMAKE_SOURCE_DIR}/../numsim-cmake")
 endif()

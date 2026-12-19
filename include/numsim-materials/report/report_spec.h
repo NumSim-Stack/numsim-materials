@@ -10,8 +10,9 @@
 
 #include <nlohmann/json.hpp>
 
-/// Report documents: "include" files merged first (arrays appended, named entries replaced, local keys win),
-/// then every string "$name" (an identifier) replaced by parameters.name.
+/// Report documents: "include" files are merged first (arrays appended, named entries replaced
+/// by name, local keys win), then every string "$name" is replaced by parameters.name. "plugins" names
+/// files relative to the document that lists them, made absolute; parameters are not substituted there.
 namespace numsim::materials::report {
 
 namespace detail {
@@ -69,15 +70,39 @@ inline void substitute(nlohmann::json &j, nlohmann::json const &parameters, std:
   }
 }
 
+/// Paths of the document are UTF-8 text, also on Windows.
+inline std::filesystem::path utf8_path(std::string const &text) { return std::u8string{text.begin(), text.end()}; }
+
+inline std::string utf8_text(std::filesystem::path const &path) {
+  auto const text{path.generic_u8string()};
+  return {text.begin(), text.end()};
+}
+
+inline nlohmann::json absolute_plugins(nlohmann::json const &list, std::filesystem::path const &dir,
+                                       std::string const &source) {
+  auto const no_name{[](nlohmann::json const &p) { return !p.is_string() || p.get_ref<std::string const &>().empty(); }};
+  if (!list.is_array() || std::any_of(list.begin(), list.end(), no_name))
+    throw std::invalid_argument(source + ": plugins: expected a list of file names, got " + list.dump());
+  auto out = nlohmann::json::array();
+  for (auto const &p : list) {
+    auto const &name{p.get_ref<std::string const &>()};
+    if (name.front() == '$')
+      throw std::invalid_argument(source + ": plugins: '" + name + "': parameters are not substituted in plugin paths");
+    // not normalised: the system resolves "..", as for an include, also through a symbolic link
+    out.push_back(utf8_text(std::filesystem::absolute(dir / utf8_path(name))));
+  }
+  return out;
+}
+
 /// The JSON document in `file`; a syntax error names the file.
 inline nlohmann::json parse_file(std::filesystem::path const &file) {
   std::ifstream in{file};
   if (!in)
-    throw std::invalid_argument("cannot open " + file.string());
+    throw std::invalid_argument("cannot open " + utf8_text(file));
   try {
     return nlohmann::json::parse(in);
   } catch (nlohmann::json::parse_error const &e) {
-    throw std::invalid_argument(file.string() + ": " + e.what());
+    throw std::invalid_argument(utf8_text(file) + ": " + e.what());
   }
 }
 
@@ -96,28 +121,32 @@ inline nlohmann::json load_included(nlohmann::json const &spec, std::filesystem:
     throw std::invalid_argument(where + ": \"include\" is an array of file names");
   auto merged = nlohmann::json::object();
   for (auto const &file : files) {
-    std::filesystem::path const name{file.get<std::string>()};
-    if (name.is_absolute())
-      throw std::invalid_argument(where + ": include '" + name.string() + "' is absolute; includes are relative to the including file");
+    std::filesystem::path const name{utf8_path(file.get<std::string>())};
+    if (name.has_root_path())
+      throw std::invalid_argument(where + ": include '" + utf8_text(name) + "' is absolute; includes are relative to the including file");
     auto const path{dir / name};
     if (!std::filesystem::is_regular_file(path))
-      throw std::invalid_argument(where + ": cannot open include " + path.string());
+      throw std::invalid_argument(where + ": cannot open include " + utf8_text(path));
     auto const canonical{std::filesystem::canonical(path)};
+    if (state.open.size() >= 64)
+      throw std::invalid_argument("include nesting exceeds 64 levels at " + utf8_text(path));
     if (std::ranges::contains(state.open, canonical)) {
       std::string chain;
       for (auto const &f : state.open)
-        chain += f.filename().string() + " -> ";
-      throw std::invalid_argument("include cycle: " + chain + canonical.filename().string() + " (" + path.string() + ")");
+        chain += utf8_text(f.filename()) + " -> ";
+      throw std::invalid_argument("include cycle: " + chain + utf8_text(canonical.filename()) + " (" + utf8_text(path) + ")");
     }
     if (std::ranges::contains(state.merged, canonical))
       continue;
     state.open.push_back(canonical);
-    merge_into(merged, load_included(parse_file(path), path.parent_path(), path.string(), state));
+    merge_into(merged, load_included(parse_file(path), path.parent_path(), utf8_text(path), state));
     state.open.pop_back();
     state.merged.push_back(canonical);
   }
   auto local = spec;
   local.erase("include");
+  if (local.contains("plugins"))
+    local["plugins"] = absolute_plugins(local["plugins"], dir, where);
   merge_into(merged, local);
   return merged;
 }
