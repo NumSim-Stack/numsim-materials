@@ -155,19 +155,11 @@ void evaluate(std::span<node<T> const> rule, medium<T> const& C, medium<T>& P, g
     if constexpr (Differentiate) {
       tensor4 const X{tmech::otimesu(N, xx)};
       tensor4 const G{tmech::dcontract(Is, tensor4{tmech::dcontract(X, Is)})};
-      P += w * G;
-      // dP_ijklmnop -= w G_ijmn G_opkl. Traverse the full tmech tensor
-      // contiguously, keeping the right factor transposed for the inner loop.
+      tensor4 const weighted{w * G};
+      P += weighted;
+      // dP_ijklmnop -= w G_ijmn G_opkl, with no major symmetry assumption.
       tensor4 const right{tmech::basis_change<tmech::sequence<3, 4, 1, 2>>(G)};
-      T* entry = dP->raw_data();
-      for (std::size_t ij = 0; ij < 9; ++ij)
-        for (std::size_t kl = 0; kl < 9; ++kl)
-          for (std::size_t mn = 0; mn < 9; ++mn) {
-            T const factor = w * G.raw_data()[9 * ij + mn];
-            for (std::size_t op = 0; op < 9; ++op)
-              entry[op] -= factor * right.raw_data()[9 * kl + op];
-            entry += 9;
-          }
+      *dP -= tmech::outer_product<tmech::sequence<1, 2, 5, 6>, tmech::sequence<3, 4, 7, 8>>(weighted, right);
     } else {
       P += w * tmech::otimesu(N, xx);
     }
