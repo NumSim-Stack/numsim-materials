@@ -144,6 +144,8 @@ public:
   template <typename T>
   void set_parameter(std::string const& key,
                      std::type_identity_t<T> const& value) {
+    if (m_running || (m_evaluating && *m_evaluating))
+      throw std::logic_error("set_parameter(): called during evaluation");
     // The identity is cached in m_name and used as the registry key, so a write
     // here would leave the parameter disagreeing with both.
     if (key == "name")
@@ -321,6 +323,7 @@ public:
 
   /// The engine's revision counter, bumped by set_parameter(); bound at finalize().
   void bind_revision(std::size_t* revision) noexcept { m_revision = revision; }
+  void bind_evaluation(bool const* running) noexcept { m_evaluating = running; }
 
   /// d output / d read declared by a callback (callback_handle::partials()); the read is an input or an output of
   /// this material, the block holds what partial() returns.
@@ -928,6 +931,7 @@ private:
   bool m_all_partials{false};
   property_base_type const* m_running{nullptr}; ///< the callback run_callback() runs
   std::size_t* m_revision{nullptr};
+  bool const* m_evaluating{nullptr};
   std::vector<property_base_type const*> m_reads_all; ///< callbacks reading every input (declare_reads_all)
 };
 

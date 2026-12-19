@@ -74,8 +74,10 @@ public:
     for (auto* mat : m_store.interfaces())
       mat->wire_inputs();
     m_engine.build(m_properties, m_store.interfaces());
-    for (auto* mat : m_store.interfaces())
+    for (auto* mat : m_store.interfaces()) {
       mat->bind_revision(m_engine.revision());
+      mat->bind_evaluation(m_engine.running_flag());
+    }
     check_integrity();
     m_finalized = true;
   }
@@ -259,8 +261,16 @@ public:
     return m_engine.template get<T>(m_properties, material, prop_name);
   }
 
+  /// Assign the trial value of a host-bound property. A later update recomputes its dependants.
+  template<typename T>
+  void set_external(const std::string& material, const std::string& name, const T& value) {
+    check_finalized("set_external");
+    m_engine.template set_external<T>(m_properties, material, name, value);
+  }
+
   /// Mutable access to a property value — bypasses the property graph.
-  /// WARNING: Only for diagnostic/privileged code.
+  /// WARNING: Only for diagnostic/privileged code. References retained across
+  /// updates cannot invalidate on later writes. Use set_external() or source bind().
   /// Writing to a property without triggering update_property leaves the graph
   /// in an inconsistent state. Caller is responsible for restoring consistency.
   template<typename T>
