@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <any>
+#include <cstdint>
 #include <functional>
 #include <iterator>
 #include <print>
@@ -31,6 +32,8 @@ struct json_adapter {
   static bool is_array(const JsonType& j) { return j.is_array(); }
   static bool is_string(const JsonType& j) { return j.is_string(); }
   static bool is_number(const JsonType& j) { return j.is_number(); }
+  static bool is_number_integer(const JsonType& j) { return j.is_number_integer(); }
+  static bool is_number_unsigned(const JsonType& j) { return j.is_number_unsigned(); }
   template<typename T> static T get(const JsonType& j) { return j.template get<T>(); }
 
   template<typename Fn>
@@ -39,6 +42,22 @@ struct json_adapter {
       fn(it.key());
   }
 };
+
+/// Read an integer token without truncating, wrapping, or narrowing into the target type.
+template<typename T, typename JsonType>
+T read_json_integer(const JsonType& j, const std::string& what) {
+  using adapter = json_adapter<JsonType>;
+  auto const checked = [&what](auto value) {
+    if (!std::in_range<T>(value))
+      throw std::out_of_range(what + " is outside the supported integer range");
+    return static_cast<T>(value);
+  };
+  if (!adapter::is_number_integer(j))
+    throw std::invalid_argument(what + " must be a JSON integer");
+  if (adapter::is_number_unsigned(j))
+    return checked(adapter::template get<std::uint64_t>(j));
+  return checked(adapter::template get<std::int64_t>(j));
+}
 
 // --- Reader registry ---
 // Maps std::type_index → function that reads a JSON value and returns std::any.
@@ -118,8 +137,12 @@ json_reader_registry<JsonType> make_default_json_registry() {
   // Scalars
   reg.template add<double>();
   reg.template add<float>();
-  reg.template add<int>();
-  reg.template add<std::size_t>();
+  reg.template add<int>([](const JsonType& j, const std::string& key) {
+    return read_json_integer<int>(j, key);
+  });
+  reg.template add<std::size_t>([](const JsonType& j, const std::string& key) {
+    return read_json_integer<std::size_t>(j, key);
+  });
   reg.template add<bool>();
   reg.template add<std::string>();
 
@@ -129,10 +152,14 @@ json_reader_registry<JsonType> make_default_json_registry() {
 
   // vector<size_t>: element-wise conversion
   reg.template add<std::vector<std::size_t>>(
-      [](const JsonType& j, const std::string&) -> std::any {
+      [](const JsonType& j, const std::string& key) -> std::any {
+        if (!adapter::is_array(j))
+          throw std::invalid_argument(key + " must be a JSON array");
         std::vector<std::size_t> result;
-        for (const auto& elem : j)
-          result.push_back(adapter::template get<std::size_t>(elem));
+        for (const auto& elem : j) {
+          const auto index = result.size();
+          result.push_back(read_json_integer<std::size_t>(elem, key + "[" + std::to_string(index) + "]"));
+        }
         return result;
       });
 
