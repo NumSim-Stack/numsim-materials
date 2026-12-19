@@ -327,6 +327,22 @@ public:
                              material + "::" + prop_name + "'");
   }
 
+  /// Assign a host-bound property and invalidate folded callbacks on each write.
+  template<typename T>
+  void set_external(property_handler& properties, const std::string& material,
+                    const std::string& name, const T& value) {
+    if (m_running)
+      throw std::logic_error("set_external(): called during evaluation");
+    auto* prop = find_property(properties, material, name);
+    if (!prop || !host_bound(prop))
+      throw std::invalid_argument("set_external(): '" + material + "::" + name + "' is not host-bound");
+    auto& target = get_mutable<T>(properties, material, name);
+    target = value;
+    ++*m_revision;
+  }
+
+  bool const* running_flag() const noexcept { return &m_running; }
+
   /// Mutable access to a property value — bypasses the property graph.
   /// Handles both regular properties and history properties (returns new_value).
   template<typename T>

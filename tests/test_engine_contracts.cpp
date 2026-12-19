@@ -43,6 +43,21 @@ nm::external_strain_source<policy> *build(ctx_type &ctx, std::vector<std::string
   return strain;
 }
 
+TEST(EngineContracts, ExternalWritesAreVisibleAfterEveryUpdate) {
+  ctx_type ctx;
+  build(ctx, {"strain", "total", "inc"});
+  tensor2 eps{};
+  eps(0, 0) = 0.001;
+  ctx.set_external("strain", "strain", eps);
+  ctx.update();
+  auto const first = ctx.get<tensor2>("total", "stress")(0, 0);
+  eps(0, 0) *= 2;
+  ctx.set_external("strain", "strain", eps);
+  ctx.update();
+  EXPECT_NEAR(ctx.get<tensor2>("total", "stress")(0, 0), 2 * first, 1e-12);
+  EXPECT_THROW(ctx.set_external("total", "stress", eps), std::invalid_argument);
+}
+
 /// The stresses of four steps, the stiffness changed by set_parameter() before the third.
 std::vector<tensor2> run(ctx_type &ctx, nm::external_strain_source<policy> &strain) {
   std::vector<tensor2> stresses;
