@@ -45,7 +45,7 @@ include(NumSimDependency)
 include(NumSimWarnings)
 
 set(NUMSIM_MATERIALS_NUMSIM_CORE_TAG "v1.5.0" CACHE STRING
-    "numsim-core version (tag or commit) to fetch; v1.1.0+ names the missing parameters in accept()'s exception")
+    "numsim-core version (tag or commit) to fetch; v1.5.0 or newer")
 set(NUMSIM_MATERIALS_TMECH_TAG "f8c8000d21d7f01d05c91b7562bc1b2fa29c34d8" CACHE STRING
     "tmech version (tag or commit) to fetch; tmech master after #43 (isotropic tensor functions of a functor object)")
 
@@ -54,7 +54,7 @@ numsim_dependency(numsim-core
   GIT_REPOSITORY https://github.com/NumSim-Stack/numsim-core.git
   GIT_TAG        ${NUMSIM_MATERIALS_NUMSIM_CORE_TAG}
   SIBLING        numsim-core
-  FIND_PACKAGE_ARGS CONFIG
+  FIND_PACKAGE_ARGS 1.5 CONFIG
   OPTIONS NUMSIM_CORE_BUILD_TESTS=OFF NUMSIM_CORE_BUILD_EXAMPLES=OFF
           NUMSIM_CORE_INSTALL=${NUMSIM_MATERIALS_INSTALL})
 # The tag is cached: a build dir configured before a bump keeps fetching the old core.
@@ -63,9 +63,10 @@ if(NOT _nm_core_version AND EXISTS "${numsim-core_SOURCE_DIR}/project-meta-info.
   file(STRINGS "${numsim-core_SOURCE_DIR}/project-meta-info.in" _nm_core_version REGEX "project_version")
   string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" _nm_core_version "${_nm_core_version}")
 endif()
-if(_nm_core_version AND _nm_core_version VERSION_LESS 1.1.0)
-  message(WARNING "numsim-core ${_nm_core_version} predates v1.1.0: the JSON path's exception does not name the "
-                  "missing parameters. Reconfigure with -DNUMSIM_MATERIALS_NUMSIM_CORE_TAG=v1.2.1 (the pin).")
+if(_nm_core_version AND _nm_core_version VERSION_LESS 1.5.0)
+  message(FATAL_ERROR "numsim-core 1.5 or newer is required for checked material registration. "
+    "Update the sibling checkout or set NUMSIM_PREFER_SIBLINGS=OFF and "
+    "NUMSIM_MATERIALS_NUMSIM_CORE_TAG=v1.5.0 in the CMake cache.")
 endif()
 
 numsim_dependency(tmech
@@ -161,7 +162,7 @@ numsim_materials_apply_compiler_options(${PROJECT_NAME})
 target_link_libraries(${PROJECT_NAME} INTERFACE
   numsim-core::numsim-core tmech::tmech nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 include(cmake/NumSimMaterialsPlugin.cmake)
-set(NUMSIM_MATERIALS_EXPORTED_DEPS numsim-core tmech nlohmann_json)
+set(NUMSIM_MATERIALS_EXPORTED_DEPS tmech nlohmann_json)
 if(TARGET Boost::headers)
   target_link_libraries(${PROJECT_NAME} INTERFACE Boost::headers)
   list(APPEND NUMSIM_MATERIALS_EXPORTED_DEPS Boost)
