@@ -1,6 +1,7 @@
 #ifndef NUMSIM_MATERIALS_PLUGIN_REGISTRAR_H
 #define NUMSIM_MATERIALS_PLUGIN_REGISTRAR_H
 
+#include "numsim-materials/core/register_type.h"
 #include <algorithm>
 #include <exception>
 #include <functional>
@@ -24,7 +25,7 @@ public:
     if (name.empty())
       throw std::invalid_argument{"a material needs a name"};
     m_entries.emplace_back(std::move(name),
-                           [](factory_type &f, std::string const &n) { f.template register_type<Material>(n); });
+                           [](factory_type &f, std::string const &n) { numsim::materials::register_type_checked<Material>(f, n); });
     return *this;
   }
 

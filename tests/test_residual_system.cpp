@@ -1,4 +1,5 @@
 // Residual systems set up at run time: unknowns and equations from any nodes (#218).
+#include "numsim-materials/core/register_type.h"
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -1491,7 +1492,7 @@ TEST(ResidualSystemTangent, AnUnsymmetricSeedFoldsWithAllItsEntries) {
 #ifdef NUMSIM_HAVE_JSON
 TEST(ResidualSystemJson, ADocumentBuildsTheSystem) {
   nm::register_default_materials<policy>();
-  nm::material_factory<policy>::instance().template register_type<scalar_rows>("scalar_rows");
+  numsim::materials::register_type_checked<scalar_rows>(nm::material_factory<policy>::instance(), "scalar_rows");
   auto const doc = nlohmann::json::parse(R"({"materials": [
     {"type": "system", "name": "solver", "method": "newton", "tolerance": 1e-12, "max_iter": 25,
      "unknowns": [{"name": "x", "kind": "scalar", "seed": 0}, {"name": "y", "kind": "scalar", "seed": "history"}],
