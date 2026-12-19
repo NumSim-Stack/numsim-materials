@@ -1,10 +1,8 @@
 #include <gtest/gtest.h>
+#include "scoped_temp_directory.h"
 
-#include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <string>
-#include <system_error>
 
 #include <nlohmann/json.hpp>
 
@@ -36,10 +34,8 @@ TEST(ReportPlugins, AFileListedUnderSeveralPathsIsOnePlugin) {
   fs::path const file{NUMSIM_TEST_PLUGIN_NEO_HOOKE};
   json doc{{"plugins", json::array({file.generic_string(), (file.parent_path() / "." / file.filename()).generic_string()})}};
 #ifndef _WIN32
-  auto const dir{fs::temp_directory_path() /
-                 ("numsim_report_plugins_link_" +
-                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))};
-  ASSERT_TRUE(fs::create_directory(dir));
+  numsim::materials::test::scoped_temp_directory const fixture("numsim_report_plugins_link");
+  auto const& dir = fixture.path();
   auto const link{dir / "link"};
   fs::create_directory_symlink(file.parent_path(), link);
   doc["plugins"].push_back((link / file.filename()).generic_string());
@@ -48,11 +44,6 @@ TEST(ReportPlugins, AFileListedUnderSeveralPathsIsOnePlugin) {
   ASSERT_EQ(records.size(), 1u) << records.dump();
   EXPECT_EQ(fs::path{records[0]["file"].get<std::string>()}, fs::canonical(file));
   EXPECT_EQ(records[0]["materials"], json::array({"plugin_neo_hooke"}));
-#ifndef _WIN32
-  std::error_code cleanup_error;
-  fs::remove_all(dir, cleanup_error);
-  EXPECT_FALSE(cleanup_error) << cleanup_error.message();
-#endif
 }
 
 } // namespace

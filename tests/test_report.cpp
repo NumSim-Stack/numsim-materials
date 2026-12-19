@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include <chrono>
+#include "scoped_temp_directory.h"
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -251,9 +251,8 @@ TEST(ReportSpec, APluginPathThroughALinkedDirectoryResolvesLikeAnInclude) {
   GTEST_SKIP() << "symbolic links need privileges on Windows";
 #else
   namespace fs = std::filesystem;
-  auto const dir{fs::temp_directory_path() /
-                 ("numsim_report_spec_plugin_link_" +
-                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))};
+  numsim::materials::test::scoped_temp_directory const fixture("numsim_report_spec_plugin_link");
+  auto const& dir = fixture.path();
   ASSERT_TRUE(fs::create_directories(dir / "real" / "reports"));
   fs::create_directory_symlink(dir / "real" / "reports", dir / "link");
   ASSERT_TRUE(fs::is_directory(dir / "link"));
@@ -262,9 +261,6 @@ TEST(ReportSpec, APluginPathThroughALinkedDirectoryResolvesLikeAnInclude) {
   auto const out = r::resolve_report(json::parse(R"({"include": ["../standard.json"], "plugins": ["../plugin.so"]})"),
                                      dir / "link");
   EXPECT_TRUE(fs::exists(out["plugins"][0].get<std::string>()));
-  std::error_code cleanup_error;
-  fs::remove_all(dir, cleanup_error);
-  EXPECT_FALSE(cleanup_error) << cleanup_error.message();
 #endif
 }
 
