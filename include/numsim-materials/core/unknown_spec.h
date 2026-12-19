@@ -35,6 +35,16 @@ using block_ref = std::pair<std::string, std::string>;
 /// How a residual system (solvers/system.h) updates its unknowns.
 enum class system_method { newton, newton_fd, picard };
 
+/// Optional controls for a material declaring a single residual system.
+/// The engine binds these once at graph finalization. Ordinary systems use
+/// the infinity norm and a full step.
+template<class T>
+struct system_iteration_control {
+  virtual ~system_iteration_control() = default;
+  virtual T residual_norm() const = 0;
+  virtual T picard_relaxation() const { return T{1}; }
+};
+
 /// An unknown of a residual system: it starts from `seed` (a tensor from zero) or, with `history`, from its
 /// value at the end of the last step, kept per point.
 struct system_unknown {

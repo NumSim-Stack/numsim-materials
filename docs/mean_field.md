@@ -108,28 +108,23 @@ For the inexpensive analytical Picard path, select `"reference": "isotropised"`.
 only `eshelby()` still work on this path. The graph residual and anisotropic kernel require `polarisation_rule()`.
 Elastic phase tangents need both minor symmetries. The graph rejects `none` and major-only producers at finalization.
 
-The reference medium is the unknown effective medium, so the dilute concentrations depend on the result. The
-kernel iterates the fixed point inside the node — relaxed steps from the last converged medium (Voigt at first)
-until ‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance` — and evaluates the inclusion problem itself from its `shapes`:
+The global composite and `mean_field_strain` both accept the same `self_consistent` kernel. At binding it builds a private property graph with one input node per phase, a `self_consistent_residual` and a rank-four, minor-symmetric system unknown. Each call supplies the current phase tangents and fractions and returns the converged concentration tensors. The surrounding material still owns the stress calculation and phase histories.
 
 ```json
 {"type": "mean_field_composite_global", "name": "sc", "phases": ["matrix", "spheres"],
- "kernel": {"type": "self_consistent", "reference": "anisotropic", "quadrature": "auto", "quadrature_order": 12,
-            "relaxation": 0.5, "tolerance": 1e-10, "max_iterations": 100,
+ "kernel": {"type": "self_consistent", "method": "newton", "reference": "anisotropic",
+            "quadrature": "auto", "quadrature_order": 12, "tolerance": 1e-10, "max_iterations": 100,
             "shapes": {"matrix": {"type": "sphere"}, "spheres": {"type": "spheroid", "aspect_ratio": 3, "direction": [1, 0, 0]}}}}
 ```
 
-Shapes: `sphere`, `cylinder` (`direction`), `spheroid` (`aspect_ratio`, `direction`), `ellipsoid` (`semi_axes`).
-One update gives the converged tangent; the kernel uses relaxed Picard iteration internally and throws with the residual after `max_iterations`.
+- `"method": "picard"` is the default. It takes relaxed fixed-point steps with `relaxation` in (0, 1], default 0.5. The private Picard graph omits derivative storage.
+- `"method": "newton"` takes full Newton steps with the analytical Jacobian assembled by the graph. The Picard relaxation setting has no effect on Newton. The gradient here is the derivative of the residual.
+- Both methods start at Voigt on first use and seed later solves with the last converged effective stiffness, accounting for changes to the Voigt estimate. Both require ‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance`. The limit `max_iterations` counts residual evaluations, including the first. Failure raises a cutback and preserves the previous successful seed.
+- For a nonlinear local composite the inner SCS solve treats phase tangents as fixed. The outer material passes still update local strains, constitutive state and phase tangents until those agree.
 
-For analytical Newton, use the separate `self_consistent_residual` material connected to a rank-four,
-minor-symmetric unknown of a graph `system`. Its local partials include the reference-medium derivative of
-Hill's polarization tensor; the derivative graph assembles the Newton Jacobian and implicit sensitivities.
-Both reference choices use Hill quadrature in this path. The [SCS mathematical derivation](scs-newton.md)
-covers the polarization gradient, complete residual Jacobian, Newton update, derivative graph, and implicit
-sensitivities. See also [the implementation and JSON
-configuration](tensor-spaces.md#7-gradient-based-solution-of-the-self-consistent-scheme-scs). The existing
-kernel interface continues to use Picard; the new graph path is opt-in.
+Shapes are `sphere`, `cylinder` (`direction`), `spheroid` (`aspect_ratio`, `direction`) and `ellipsoid` (`semi_axes`). The reference selects the polarisation strategy for both solvers. Custom shapes need a polarisation rule for anisotropic media. For isotropised media they only need the analytical fixed-shape Eshelby law described below.
+
+For implicit sensitivities in the enclosing graph, connect `self_consistent_residual` directly to a graph `system`. The [SCS derivation](scs-newton.md) and [JSON example](tensor-spaces.md#7-gradient-based-solution-of-the-self-consistent-scheme-scs) explain that configuration and its scaled absolute tolerance.
 
 `reference` selects the medium the inclusions are embedded in:
 
@@ -178,29 +173,17 @@ kernel interface continues to use Picard; the new graph path is opt-in.
   The axes are normalized before either rule is built: a common size change has no effect. Axis ratios too
   narrow to resolve in floating point are rejected. Compare results at increasing quadrature orders to assess
   integration accuracy; the fixed point `tolerance` alone does not measure it.
-- `isotropised`: one isotropic comparison medium ℂ₀ = iso(ℂ) for both the closed-form Sᵣ(ν₀) and the reference
-  stiffness, Tᵣ = (I + Sᵣ : ℂ₀⁻¹ : (ℂᵣ − ℂ₀))⁻¹. Cheaper, exact for spheres in an isotropic composite and an
-  approximation otherwise.
+- `isotropised` projects the effective stiffness onto an isotropic reference ℂ₀ = iso(ℂ) and evaluates
+  Tᵣ = (I + ℙᵣ(ℂ₀) : (ℂᵣ − ℂ₀))⁻¹. Both methods use [analytical Eshelby coefficients](scs-newton.md#analytical-eshelby-polarisation). Newton differentiates with respect to the bulk and shear moduli. Angular quadrature settings have no effect on the isotropised result.
 
 Both give a major-symmetric tangent when all phases share one shape and orientation, and for continuous aligned
 fibres of equal Poisson's ratio both give the rule of mixtures along the fibres.
 
-**Cost and accuracy.** Each iteration integrates each distinct direction and weight list once.
+**Cost and accuracy.** Each anisotropic value pass integrates each distinct direction and weight list once. Anisotropic Newton performs a separate gradient pass when a step is needed.
 The automatic sphere rule uses 1,015 directions. The tilted-sphere convergence results above motivate
 degree 77 for a general medium. Compare a cheaper explicit degree against it for your own material.
 
-The following first-solve CPU times and axial stiffnesses use a matrix sphere and one inclusion
-($E_m=3000$, $E_i=200000$, both Poisson ratios 0.3, inclusion fraction 0.3). The benchmark starts
-at Voigt, excludes construction and binding, and allows 500 iterations at tolerance 1e-10.
-The old mixed kernel exceeded 100 iterations in the aspect-ratio 20 case.
-These are illustrative GCC 14 `-O2` measurements on one machine. Run the `scs_first` benchmark
-with arguments (aspect ratio, isotropised flag) to measure the current choices on your machine.
-
-| Inclusion | Previous mixed kernel, ms / C1111 | Anisotropic, ms / C1111 | Isotropised, ms / C1111 |
-| --- | ---: | ---: | ---: |
-| Sphere | 0.31 / 8751 | 4.81 / 8751 | 0.30 / 8751 |
-| Spheroid, aspect ratio 20 | 1.36 / 40590 | 17.1 / 28990 | 0.38 / 40332 |
-| Spheroid, aspect ratio 100 | 1.43 / 42182 | 23.8 / 32329 | 0.35 / 45212 |
+The `scs_first` benchmark measures the first kernel solve after binding. The [validation study](scs-validation/README.md) compares both methods on an explicit graph with full steps and a fixed Voigt seed.
 
 The `scs_hill` benchmark isolates the cost of the value and full tmech derivative at degrees 41 and 77.
 A singular or nonfinite acoustic matrix raises a cutback with the zero-based direction index.
@@ -208,7 +191,7 @@ A singular or nonfinite acoustic matrix raises a cutback with the zero-based dir
 With constant phases a composite computes this once. `mean_field_strain` recomputes it on every update in which
 a phase tangent changes, so with nonlinear phases (damage, plasticity) the anisotropic reference costs this
 per integration point and per update, and `orientation_phases` multiplies it by the number of directions.
-Use `"reference": "isotropised"` there unless the anisotropic medium matters for the result.
+Select the reference according to the required physics.
 
 ---
 
@@ -227,11 +210,9 @@ strain ──► mean_field_strain ──strain_matrix──► matrix material 
   tensors, and produces `strain_<phase>` = ε_r,ₙ + Aᵣ : Δε (history properties: commit, revert and the UMAT
   state vector carry them) and `concentration_<phase>`. Its `kernel` is the same object as in §3 — any of
   `voigt`, `reuss`, `hill`, `dilute`, `mori_tanaka`, `self_consistent` — so with linear phases one pass equals
-  the global composite exactly; the self-consistent kernel converges its own fixed point inside every pass.
+  the global composite exactly; the self-consistent kernel solves its own graph system inside every pass.
   The concentrations and the strains are separate callbacks: with constant phases the concentrations are
   computed once and only the strains every update; a phase read over a local edge recomputes them every pass.
-  For `self_consistent` with the default `anisotropic` reference that is milliseconds per point and update
-  (§3, Cost); `isotropised` is the cheap choice for nonlinear phases.
 - The phase materials consume those strains like any other strain: `"strain_source": "mt_strain",
   "strain_property": "strain_matrix"`. Every strain consumer takes `strain_property` (default `strain`).
 - `mean_field_composite_local_linear` / `_nonlinear` produce `stress` = Σ cᵣ σᵣ and `tangent` = Σ cᵣ ℂᵣ : Aᵣ.

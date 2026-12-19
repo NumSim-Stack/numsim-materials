@@ -50,7 +50,7 @@ constexpr T Km{3.0}, Gm{1.0}, Ki{60.0}, Gi{30.0}, c{0.3}, kappa_0{0.002}, beta{3
 /// Stiff elastic spheres in a matrix evaluated at its local strain: linear (B1, every edge global) or a
 /// damage chain (B2, the matrix phase reads the algorithmic tangent over a local edge). Isotropic damage
 /// keeps Poisson's ratio, so the Eshelby node reads nu of the undamaged matrix.
-std::unique_ptr<ctx_type> build(bool nonlinear, std::string const &kernel = "mori_tanaka") {
+std::unique_ptr<ctx_type> build(bool nonlinear, std::string const &kernel = "mori_tanaka", std::string const &method = "picard") {
   auto owner{std::make_unique<ctx_type>()};
   auto &ctx{*owner};
   param_type p;
@@ -80,9 +80,18 @@ std::unique_ptr<ctx_type> build(bool nonlinear, std::string const &kernel = "mor
   p.clear();
   add<nm::phase<policy>>(ctx, "spheres",
       {{"tangent_source", "C_i"}, {"fraction_source", "c"}, {"eshelby_source", "sphere"}});
+  param_type options;
+  if (kernel == "self_consistent") {
+    options.insert<std::string>("method", method);
+    options.insert<std::string>("reference", "isotropised");
+    options.insert<std::string>("quadrature", "lebedev");
+    options.insert<int>("lebedev_degree", 23);
+    options.insert<T>("relaxation", 0.8);
+    options.insert<std::map<std::string, nm::object_spec<param_type>>>("shapes", {{"matrix", {"sphere", {}}}, {"spheres", {"sphere", {}}}});
+  }
   add<nm::mean_field_strain<policy>>(ctx, "mt_strain",
       {{"strain_source", "strain"}, {"phases", std::vector<std::string>{"matrix", "spheres"}},
-       {"kernel", nm::object_spec<param_type>{kernel, {}}}});
+       {"kernel", nm::object_spec<param_type>{kernel, options}}});
   // the phase materials at their local strains
   p.clear();
   p.insert<std::string>("name", "elastic");
@@ -131,6 +140,18 @@ void load(ctx_type &ctx, tensor2 const &eps, int steps) {
     ctx.update();
     ctx.commit();
   }
+}
+
+TEST(MeanFieldDamage, BothSelfConsistentSolversLocaliseTheDamageIncrement) {
+  auto newton = build(true, "self_consistent", "newton");
+  auto picard = build(true, "self_consistent", "picard");
+  for (auto *ctx : {newton.get(), picard.get()}) {
+    load(*ctx, uniaxial(0.003), 6);
+    EXPECT_GT(ctx->get<T>("law", "damage"), 0);
+    EXPECT_LE(ctx->get<T>("mt", "residual"), 1e-10);
+  }
+  EXPECT_LT(relative(newton->get<tensor2>("mt", "stress"), picard->get<tensor2>("mt", "stress")), 1e-8);
+  EXPECT_LT(relative(newton->get<tensor4>("mt", "tangent"), picard->get<tensor4>("mt", "tangent")), 1e-8);
 }
 
 // the phase derivatives accumulated from their partials are the hand-written phase tangents at the local strains

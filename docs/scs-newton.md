@@ -69,7 +69,7 @@ This is the normalized, all-phase formulation implemented here. Every phase has 
 
 ## 3. Picard, a residual gradient, and Newton
 
-The legacy kernel solves the fixed point with relaxation:
+The default kernel method is relaxed Picard. Its update is
 
 $$
 C_{k+1}=C_k-\omega R(C_k),\qquad 0<\omega\leq1.
@@ -115,7 +115,7 @@ $$
 
 Equivalently, $B=3K\mathbb P_v+2\mu\mathbb P_d$, where $K=(\mathbb P_v::C)/3$ and $\mu=(\mathbb P_d::C)/10$. The projection is linear, so its derivative is the same projection.
 
-For each phase, its fixed quadrature nodes $(\xi_{rq},w_{rq})$ define the acoustic matrix
+For an anisotropic reference, each phase’s fixed quadrature nodes $(\xi_{rq},w_{rq})$ define the acoustic matrix
 
 $$
 K^{rq}_{ik}=B_{ijkl}\xi_{rqj}\xi_{rql}.
@@ -159,18 +159,27 @@ $$
 
 This formula does not assume major symmetry. [`hill_with_derivative`](../include/numsim-materials/core/polarisation.h) accumulates this rank-eight tensor together with $P_r$. It differentiates the actual discrete quadrature, holding its weights and directions fixed. Shape or orientation derivatives would require additional terms and are not implemented here.
 
-Both reference choices in `self_consistent_residual` use this quadrature. The legacy Picard kernel's isotropised branch instead uses analytical Eshelby tensors; see [the Eshelby-chain derivative](tensor-spaces.md#75-isotropised-reference-medium). Agreement between those two evaluations is subject to quadrature accuracy.
+### Analytical Eshelby polarisation
 
-### Reusing the isotropic quadrature
-
-The SCS graph computes the Hill values first. It fills the gradient only when the Newton step or a sensitivity needs it. At an isotropic reference, let $n$ be the unit direction, $Q=n\otimes n$, $a=1/\mu$ and $b=1/(K+4\mu/3)$. The inverse acoustic tensor for $n$ is $a(I-Q)+bQ$. Write $\Gamma=aA+bL$, with $A=V_n^*(I-Q)V_n$ and $L=V_n^*QV_n$. Then
+For an isotropised reference, both solvers use the shape's analytical Eshelby tensor. Let $G$ denote the shear modulus, $m=K+4G/3$, and $V,D$ the volumetric and deviatoric projectors. For a fixed geometry the transverse and longitudinal acoustic projectors are independent of the moduli. Their coefficients are $1/G$ and $1/m$, respectively. Consequently,
 
 $$
-DP[H] = -\sum_q w_q \left(a^2 A_q:H:A_q
- + ab (A_q:H:L_q + L_q:H:A_q) + b^2 L_q:H:L_q\right).
+P=S(\nu):\left(\frac{V}{3K}+\frac{D}{2G}\right)
+=\frac{A}{G}+\frac{L}{m}.
 $$
 
-[The cache](../include/numsim-materials/mean_field/isotropic_hill_gradient.h) integrates the coefficients of $a^2$, $ab$ and $b^2$ once per distinct rule. Only the two moduli change between iterates. Keeping all three rank-eight tensors preserves the full local partial for arbitrary minor-symmetric $H$, including perturbations outside the isotropic subspace. At double precision this uses 157,464 bytes per distinct rule on first demand. The value integral retains its acoustic checks. Near a singular acoustic tensor the gradient also uses direct quadrature.
+Here $A,L$ denote two geometry tensors for one phase, distinct from its concentration $A_r$. At binding, [the analytical strategy](../include/numsim-materials/mean_field/eshelby_polarisation.h) evaluates $S$ at unit shear with $\nu=0$ and $\nu=1/3$. These give $K=2/3$ and $K=8/3$, so the corresponding Hill tensors are $P_0=A+L/2$ and $P_1=A+L/4$. Solving gives $A=2P_1-P_0$ and $L=4(P_0-P_1)$. This is an exact change of basis for the fixed-shape Eshelby law. The two tensors occupy 1,296 bytes per phase in double precision.
+
+The graph uses fourth-order partials
+
+$$
+\partial_K P=-L/m^2,\qquad
+\partial_G P=-A/G^2-4L/(3m^2).
+$$
+
+These are equivalent to the [Eshelby chain rule](tensor-spaces.md#75-isotropised-reference-medium). The evaluation needs no angular quadrature or rank-eight polarisation cache. It remains defined for indefinite trial states with nonsingular acoustic modes. Singular or nonfinite acoustic modes trigger a cutback.
+
+The outputs `reference_bulk_modulus` and `reference_shear_modulus` feed both `reference_tangent` and the phase polarisations. For an isotropised reference, seed a polarisation derivative at one of these moduli or at the trial stiffness. The reference tangent is a sibling output and no longer supplies an unrestricted medium derivative in this branch.
 
 ## 5. Complete SCS Jacobian
 
@@ -228,14 +237,17 @@ It holds for fixed fractions and provides a check on the inverse-normalization d
 
 ## 6. What the derivative graph actually assembles
 
-A callback declares partial derivatives with respect to its **immediate reads**, holding its other reads independent. The graph supplies their dependence on upstream values. For example, the partial of $T_r$ with respect to $B$ holds $P_r$ fixed; the separate edge through $P_r(B)$ supplies the missing polarization term.
+A callback declares partial derivatives with respect to its **immediate reads**, holding its other reads independent. The graph supplies their dependence on upstream values. For example, the partial of $T_r$ with respect to $B$ holds $P_r$ fixed; the separate path through $P_r$ supplies the missing polarization term.
 
 The local partial maps in the implementation are:
 
 | Callback / output | Perturbed immediate read | Local partial applied to a perturbation |
 |---|---|---|
 | `trial()` / $C=C_V+sU$ | $U$, $C_r$, $c_r$ | $sH_U$; $c_rH_r$; $C_r\eta_r$ |
-| `reference()` / $B$ | $C$ | $L_B[H]$ |
+| `reference()` (anisotropic) / $B$ | $C$ | $H$ |
+| `moduli()` (isotropised) / $K,G$ | $C$ | $V::H/3$, $D::H/10$ |
+| `isotropic_reference()` / $B$ | $K,G$ | $3V\,\delta K+2D\,\delta G$ |
+| `analytical_polarisation()` / $P_r$ | $K,G$ | $\partial_K P_r\,\delta K+\partial_G P_r\,\delta G$ |
 | `polarisation()` / $P_r$ | $B$ | $L_{P_r}[H_B]$ |
 | `dilute(r)` / $T_r$ | $B$ | $+T_r:P_r:H_B:T_r$ |
 | `dilute(r)` / $T_r$ | $P_r$ | $-T_r:H_P:D_r:T_r$ |
@@ -280,7 +292,7 @@ For a local map $H \mapsto a A:H:B$, [`sandwich_derivative`](../include/numsim-m
 Volume fractions must sum to one on every physical update. When `check_partials()` probes an individual fraction, it temporarily evaluates the same algebra off the simplex. To check a physical sensitivity, vary complementary fractions together and solve again.
 
 **Memory planning.** A full double-precision rank-eight tmech tensor occupies 52,488 bytes.
-For 2, 20 and 100 phases the residual declared 23, 203 and 1,003 such local blocks, respectively.
+For 2, 20 and 100 phases the anisotropic residual declared 23, 203 and 1,003 such local blocks, respectively.
 In a Linux GCC 14 release probe, peak process RSS for one context was about 7, 23 and 98 MiB,
 including the executable, graph, relays, Newton solve and one implicit sensitivity. The probe used
 equal fractions, alternating bulk/shear moduli (3, 1) and (30, 12), identical spherical rules and
@@ -330,7 +342,7 @@ Each solve follows this sequence:
 3. For `newton`, assemble $J_u$ by the analytical graph chain rule. For `newton_fd`, perturb each independent unknown coordinate and forward-difference the residual instead.
 4. Solve the general linear system by LU, update $u$, and repeat. `max_iter` limits the number of unknown updates; failure is reported by the system.
 
-The stopping measure is $\|E^T\operatorname{vec}(R)\|_\infty/s$. It differs from the legacy Picard measure $\|R\|_F/\|\mathcal H(C)\|_F$. The new path currently has no damping or admissibility-preserving line search, so its convergence domain must not be inferred from that of the relaxed Picard kernel.
+For a standalone `system` the stopping measure is $\|E^T\operatorname{vec}(R)\|_\infty/s$. Both methods of the shared kernel use the relative measure $\|R\|_F/\|\mathcal H(C)\|_F$. Newton has no damping or admissibility-preserving line search, so its convergence domain must not be inferred from that of the relaxed Picard kernel.
 
 ## 8. Derivatives of the converged SCS solution
 
@@ -412,7 +424,7 @@ A finite-difference Newton solve does not provide analytical external-input part
 | [`property_engine.h`](../include/numsim-materials/core/property_engine.h) | Graph chain rule, Newton assembly, LU solve, and implicit sensitivities |
 | [`system.h`](../include/numsim-materials/solvers/system.h) | Unknown/residual declarations and solver settings |
 
-[`test_polarisation_derivative.cpp`](../tests/test_polarisation_derivative.cpp) checks the production polarization gradient in all 36 minor-symmetric directions against central differences, including a reference medium without major symmetry. [`test_self_consistent_system.cpp`](../tests/test_self_consistent_system.cpp) checks analytical versus finite-difference Newton, comparison with the legacy kernel, concentration normalization, repeated updates, iteration-limit failure, linear local partial-storage growth, and converged stiffness/fraction sensitivities through production phase relays against independently re-solved central differences. These tests cover selected examples; they do not establish global convergence or a quadrature-error bound for every microstructure.
+[`test_polarisation_derivative.cpp`](../tests/test_polarisation_derivative.cpp) checks the production polarization gradient in all 36 minor-symmetric directions against central differences, including a reference medium without major symmetry. [`test_self_consistent_system.cpp`](../tests/test_self_consistent_system.cpp) checks analytical versus finite-difference Newton, comparison with the graph Picard kernel, concentration normalization, repeated updates, iteration-limit failure, linear local partial-storage growth, and converged stiffness/fraction sensitivities through production phase relays against independently re-solved central differences. These tests cover selected examples; they do not establish global convergence or a quadrature-error bound for every microstructure.
 
 For a derivative check of a discrete map, use identical quadrature nodes and weights at the perturbed states. Distinguish the three errors: the quadrature approximation, the nonlinear solve tolerance, and the finite-difference approximation used to verify a derivative. A correct derivative of a coarse quadrature does not establish accuracy of its underlying homogenization result.
 

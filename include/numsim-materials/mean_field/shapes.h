@@ -28,9 +28,11 @@ public:
   using tensor4 = tmech::tensor<value_type, 3, 4>;
   using rule = std::vector<polarisation::node<value_type>>;
   virtual ~shape() = default;
+  /// Fixed geometry: S(nu) : C(K,G)^-1 = A/G + L/(K + 4G/3) with A,L
+  /// independent of the moduli. Isotropised SCS uses this law at nu=0, 1/3.
   [[nodiscard]] virtual tensor4 eshelby(value_type nu) const = 0;
   [[nodiscard]] virtual rule polarisation_rule(polarisation::scheme const&) const {
-    throw std::invalid_argument("shape has no polarisation rule; use the analytical isotropised kernel or supply a rule");
+    throw std::invalid_argument("self_consistent: anisotropic reference needs a polarisation rule");
   }
 };
 

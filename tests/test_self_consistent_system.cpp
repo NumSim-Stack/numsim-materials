@@ -112,7 +112,7 @@ solution solve(std::string method, std::string reference, double load = 1, bool 
     std::vector<tensor4> concentration(2);
     kernel->concentrations(phases, concentration);
     tensor4 const expected = 0.7 * tmech::dcontract(Cm, concentration[0]) + 0.3 * tmech::dcontract(Ci, concentration[1]);
-    EXPECT_LT(relative(C, expected), reference == "anisotropic" ? 1e-8 : 1e-5);
+    EXPECT_LT(relative(C, expected), 1e-8);
   }
   tensor4 const derivative = ctx.derivative<tensor4>("scs", "tangent", "load", "value");
   ctx.update();

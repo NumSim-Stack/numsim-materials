@@ -126,6 +126,87 @@ PH self_consistent_parameters() {
   return p;
 }
 
+TEST(MeanFieldKernels, GraphSolversTrackChangingPhaseInputs) {
+  for (auto reference : {"anisotropic", "isotropised"}) {
+    auto options = self_consistent_parameters();
+    options.insert<std::string>("reference", reference);
+    options.insert<std::string>("quadrature", "lebedev");
+    options.insert<int>("lebedev_degree", 23);
+    options.insert<T>("relaxation", 0.8);
+    auto picard = make("self_consistent", options);
+    options.insert<std::string>("method", "newton");
+    auto newton = make("self_consistent", options);
+    two_phases ph;
+    for (double fraction : {0.3, 0.25, 0.4}) {
+      ph.Cm(0, 0, 0, 0) += 0.2;
+      auto inputs = ph.views();
+      inputs[0].fraction = 1 - fraction;
+      inputs[1].fraction = fraction;
+      std::array<tensor4, 2> a, b;
+      picard->concentrations(inputs, a);
+      newton->concentrations(inputs, b);
+      EXPECT_LT(relative(a[0], b[0]), 1e-10);
+      EXPECT_LT(relative(a[1], b[1]), 1e-10);
+      EXPECT_LT(relative(tensor4{(1 - fraction) * a[0] + fraction * a[1]}, Is()), 1e-12);
+    }
+  }
+}
+
+TEST(MeanFieldKernels, NewtonConvergesWithinABudgetThatPicardExceeds) {
+  auto p = self_consistent_parameters();
+  p.insert<int>("max_iterations", 9);
+  p.insert<std::string>("method", "picard");
+  two_phases ph;
+  auto picard = make("self_consistent", p);
+  EXPECT_THROW(concentrations(*picard, ph), nm::cutback_error);
+  p.insert<std::string>("method", "newton");
+  auto newton = make("self_consistent", p);
+  auto const first = concentrations(*newton, ph);
+  expect_partition(first);
+  auto bad = ph;
+  bad.Cm(0, 0, 0, 0) = std::numeric_limits<T>::quiet_NaN();
+  EXPECT_THROW(concentrations(*newton, bad), nm::cutback_error);
+  EXPECT_LT(relative(concentrations(*newton, ph)[0], first[0]), 1e-10);
+  p.insert<std::string>("method", "unknown");
+  EXPECT_THROW(make("self_consistent", p), std::invalid_argument);
+}
+
+TEST(MeanFieldKernels, WarmStartUsesAbsoluteStiffnessAcrossVoigtChangesAndCutbacks) {
+  two_phases ph;
+  auto p = self_consistent_parameters();
+  p.insert<std::string>("quadrature", "lebedev");
+  p.insert<int>("lebedev_degree", 15);
+  auto reference = make("self_consistent", p);
+  auto const expected = concentrations(*reference, ph);
+  auto const stiffness = effective(ph, expected);
+  two_phases uniform;
+  uniform.Cm = uniform.Ci = stiffness;
+  // One residual evaluation permits no step. Only a correct seed can pass.
+  p.insert<int>("max_iterations", 1);
+  p.insert<T>("tolerance", 1e-9);
+  for (auto method : {"picard", "newton"}) {
+    p.insert<std::string>("method", method);
+    auto k = make("self_consistent", p);
+    EXPECT_THROW(concentrations(*k, ph), nm::cutback_error);
+    expect_partition(concentrations(*k, uniform));
+    auto other = ph;
+    other.Ci = iso(30., 10.);
+    EXPECT_THROW(concentrations(*k, other), nm::cutback_error);
+    EXPECT_LT(relative(concentrations(*k, ph)[1], expected[1]), 1e-9);
+    k->bind({"matrix", "spheres"});
+    EXPECT_THROW(concentrations(*k, ph), nm::cutback_error);
+  }
+}
+
+TEST(MeanFieldKernels, PicardRelaxationDoesNotScaleTheStoppingTest) {
+  auto p = self_consistent_parameters();
+  p.insert<std::string>("quadrature", "lebedev");
+  p.insert<int>("lebedev_degree", 15);
+  p.insert<T>("relaxation", 1e-14);
+  auto k = make("self_consistent", p);
+  EXPECT_THROW(concentrations(*k, two_phases{}), nm::cutback_error);
+}
+
 // Hill's self-consistent equations for spheres: sum_r c_r (K_r - K)/(K_r + 4/3 G) = 0 and
 // sum_r c_r (G_r - G)/(G_r + zeta(K, G)) = 0 at the effective moduli
 TEST(MeanFieldKernels, SelfConsistentSpheresSolveHillsEquations) {
@@ -447,11 +528,24 @@ TEST(MeanFieldKernels, ReadFromAJsonObject) {
 } // namespace
 
 TEST(MeanFieldKernels, AnalyticalOnlyShapeRemainsUsable) {
-  struct analytical_sphere final : mf::shape<policy> {
+  struct analytical_sphere final : mf::shape_base<analytical_sphere, policy> {
+    explicit analytical_sphere(PH p) : shape_base(std::move(p)) {}
     tensor4 eshelby(T nu) const override { return nm::eshelby::sphere(nu); }
-  } shape;
-  EXPECT_LT(relative(shape.eshelby(nu_m()), nm::eshelby::sphere(nu_m())), 1e-14);
-  EXPECT_THROW((void)shape.polarisation_rule({}), std::invalid_argument);
+  };
+  mf::shape_registry<policy>().add<analytical_sphere>("analytical_sphere");
+  auto p = self_consistent_parameters();
+  p.insert<std::map<std::string, spec>>("shapes", {{"matrix", {"analytical_sphere", {}}}, {"spheres", {"analytical_sphere", {}}}});
+  EXPECT_THROW(make("self_consistent", p), std::invalid_argument);
+  p.insert<std::string>("reference", "isotropised");
+  two_phases ph;
+  auto const expected = concentrations(*make("self_consistent", self_consistent_parameters()), ph);
+  for (auto method : {"newton", "picard"}) {
+    p.insert<std::string>("method", method);
+    auto k = make("self_consistent", p);
+    auto const A = concentrations(*k, ph);
+    expect_partition(A);
+    EXPECT_LT(relative(A[1], expected[1]), 1e-10);
+  }
 }
 
 TEST(MeanFieldKernels, IdenticalRulesShareOnlyWithinOneBinding) {
