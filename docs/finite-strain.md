@@ -41,8 +41,10 @@ auto const& dP_dF{ctx.derivative<tensor4>("P", "stress", "F", "deformation_gradi
 auto const& dP_dT{ctx.derivative<tensor2>("P", "stress", "temperature", "state")};
 ```
 
-Both references are filled by every `update()`. The Lagrangian chain and
-`saint_venant_kirchhoff` declare no partials yet; their dP/dF is the `tangent` output.
+Both references are filled by every `update()`. In the Lagrangian chain only
+`seth_hill_strain` declares a partial (dE/dF); `lagrangian_stress_to_first_piola` and
+`saint_venant_kirchhoff` declare none yet, so their dP/dF is the `tangent` output.
+How the engine forms these derivatives is described in [derivatives.md](derivatives.md).
 
 ## What the user is responsible for
 
