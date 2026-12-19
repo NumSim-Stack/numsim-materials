@@ -1,5 +1,6 @@
 /// Errors about a deck name what is wrong and where: the parameter, its type, the material and the entry.
 #include <gtest/gtest.h>
+#include <limits>
 #include <nlohmann/json.hpp>
 
 #include "numsim-materials/core/material_context.h"
@@ -31,6 +32,42 @@ std::string error_from(const json& entry) {
   } catch (const std::exception& e) {
     return e.what();
   }
+}
+
+TEST(ParameterDiagnostics, JsonIntegersRejectFractionalTokensAndOverflow) {
+  auto const readers = nm::make_default_json_registry<json>();
+  auto read = [&](std::type_index type, json const& value) {
+    return readers.read(type, value, "max_iter");
+  };
+  EXPECT_EQ(std::any_cast<int>(read(typeid(int), 7)), 7);
+  EXPECT_EQ(std::any_cast<int>(read(typeid(int), std::numeric_limits<int>::min())), std::numeric_limits<int>::min());
+  for (auto const& bad : {json(7.9), json(7.0), json(true),
+                         json(std::numeric_limits<std::uint64_t>::max())}) {
+    try {
+      (void)read(typeid(int), bad);
+      ADD_FAILURE() << "accepted " << bad;
+    } catch (std::runtime_error const& error) {
+      EXPECT_NE(std::string(error.what()).find("max_iter"), std::string::npos);
+    }
+  }
+  EXPECT_THROW(read(typeid(std::size_t), -1), std::runtime_error);
+  EXPECT_EQ(std::any_cast<std::size_t>(read(typeid(std::size_t), std::numeric_limits<std::size_t>::max())),
+            std::numeric_limits<std::size_t>::max());
+}
+
+TEST(ParameterDiagnostics, JsonIndexListsValidateEachElement) {
+  using indices = std::vector<std::size_t>;
+  auto const readers = nm::make_default_json_registry<json>();
+  EXPECT_EQ(std::any_cast<indices>(readers.read(typeid(indices), json::array({0, 2}), "indices")), (indices{0, 2}));
+  for (auto const& bad : {json::array({0, -1}), json::array({0, 1.5})}) {
+    try {
+      (void)readers.read(typeid(indices), bad, "indices");
+      ADD_FAILURE() << "accepted " << bad;
+    } catch (std::runtime_error const& error) {
+      EXPECT_NE(std::string(error.what()).find("indices[1]"), std::string::npos);
+    }
+  }
+  EXPECT_THROW(readers.read(typeid(indices), json::object(), "indices"), std::runtime_error);
 }
 
 // --- A wrong parameter type names the parameter and the material (#65) ---

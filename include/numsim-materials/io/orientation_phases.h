@@ -12,6 +12,7 @@
 #include "numsim-materials/core/orientation.h"
 #include "numsim-materials/core/tensor_identities.h"
 #include "numsim-materials/io/json_substitute.h"
+#include "numsim-materials/io/json_parameter_converter.h"
 
 namespace numsim::materials {
 
@@ -53,7 +54,7 @@ std::vector<JsonType> expand_orientation_phases(JsonType const &e) {
   auto const a{require("orientation").template get<std::vector<double>>()};
   if (a.size() != 6)
     throw std::invalid_argument("orientation_phases: orientation takes [a11, a22, a33, a12, a13, a23]");
-  int const precision{e.contains("precision") ? e.at("precision").template get<int>() : 11};
+  int const precision{e.contains("precision") ? read_json_integer<int>(e.at("precision"), "orientation_phases: precision") : 11};
   if (precision < 0)
     throw std::invalid_argument("orientation_phases: precision must be a Lebedev degree");
   (void)lebedev::rule(static_cast<std::size_t>(precision)); // an aligned distribution never asks for it
