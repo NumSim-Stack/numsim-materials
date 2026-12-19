@@ -492,8 +492,38 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
 #define NUMSIM_MATERIALS_FORTRAN_STRLEN std::size_t
 #endif
 
-/// Emit the Fortran-callable `umat_` symbol. Place this in exactly ONE
-/// translation unit of the shared library Abaqus loads.
+/// Abaqus on Windows is built with Intel Fortran, which calls UMAT (upper case,
+/// no underscore), and loads the subroutine from a DLL; there the macro below
+/// also defines and exports UMAT, forwarding to umat_.
+#if defined(_WIN32)
+#define NUMSIM_MATERIALS_UMAT_EXPORT __declspec(dllexport)
+#define NUMSIM_MATERIALS_DEFINE_UMAT_WINDOWS_NAME                              \
+  extern "C" NUMSIM_MATERIALS_UMAT_EXPORT void UMAT(                           \
+      double* STRESS, double* STATEV, double* DDSDDE, double* SSE,             \
+      double* SPD, double* SCD, double* RPL, double* DDSDDT, double* DRPLDE,   \
+      double* DRPLDT, const double* STRAN, const double* DSTRAN,               \
+      const double* TIME, const double* DTIME, const double* TEMP,             \
+      const double* DTEMP, const double* PREDEF, const double* DPRED,          \
+      const char* CMNAME, const int* NDI, const int* NSHR, const int* NTENS,   \
+      const int* NSTATV, const double* PROPS, const int* NPROPS,               \
+      const double* COORDS, const double* DROT, double* PNEWDT,                \
+      const double* CELENT, const double* DFGRD0, const double* DFGRD1,        \
+      const int* NOEL, const int* NPT, const int* LAYER, const int* KSPT,      \
+      const int* JSTEP, const int* KINC,                                       \
+      NUMSIM_MATERIALS_FORTRAN_STRLEN CMNAME_LEN) {                            \
+    umat_(STRESS, STATEV, DDSDDE, SSE, SPD, SCD, RPL, DDSDDT, DRPLDE, DRPLDT,  \
+          STRAN, DSTRAN, TIME, DTIME, TEMP, DTEMP, PREDEF, DPRED, CMNAME, NDI, \
+          NSHR, NTENS, NSTATV, PROPS, NPROPS, COORDS, DROT, PNEWDT, CELENT,    \
+          DFGRD0, DFGRD1, NOEL, NPT, LAYER, KSPT, JSTEP, KINC, CMNAME_LEN);    \
+  }
+#else
+#define NUMSIM_MATERIALS_UMAT_EXPORT
+#define NUMSIM_MATERIALS_DEFINE_UMAT_WINDOWS_NAME
+#endif
+
+/// Emit the Fortran-callable `umat_` symbol (and `UMAT` on Windows, see
+/// above). Place this in exactly ONE translation unit of the shared library
+/// Abaqus loads.
 ///
 /// It is a macro rather than a library-provided symbol because numsim-materials
 /// is header-only: an inline definition is not guaranteed to be emitted, and a
@@ -543,7 +573,7 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
 /// shells that compute transverse shear energy must have the transverse shear
 /// stiffness given in the beam or shell section definition.
 #define NUMSIM_MATERIALS_DEFINE_UMAT(TRAITS)                                   \
-  extern "C" void umat_(                                                       \
+  extern "C" NUMSIM_MATERIALS_UMAT_EXPORT void umat_(                          \
       double* STRESS, double* STATEV, double* DDSDDE, double* SSE,             \
       double* SPD, double* SCD, double* /*RPL*/, double* /*DDSDDT*/,           \
       double* /*DRPLDE*/, double* /*DRPLDT*/, const double* STRAN,             \
@@ -567,6 +597,7 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
     a.props = PROPS;    a.nprops = *NPROPS;                                    \
     a.ndi = *NDI;  a.nshr = *NSHR;  a.ntens = *NTENS;  a.nstatv = *NSTATV;     \
     ::numsim::materials::umat::umat_dispatch<TRAITS>(a);                       \
-  }
+  }                                                                            \
+  NUMSIM_MATERIALS_DEFINE_UMAT_WINDOWS_NAME
 
 #endif  // UMAT_INTERFACE_H

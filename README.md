@@ -26,9 +26,11 @@ Abaqus or CalculiX.
 
 | | |
 |---|---|
+| [docs/plugins.md](docs/plugins.md) | Material plugins: build a material into a shared library, load it into a running program |
 | [docs/plasticity.md](docs/plasticity.md) | Using the plasticity materials: parameters, wiring, worked decks |
 | [docs/plasticity-theory.md](docs/plasticity-theory.md) | J2 and Drucker-Prager from kinematics to the consistent tangent |
 | [docs/mean_field.md](docs/mean_field.md) | Composites: phase nodes, tangent homogenisation, strain localisation, the self-consistent and nonlinear fixed points |
+| [docs/scs-newton.md](docs/scs-newton.md) | SCS mathematics: polarization gradient, complete Jacobian, Newton update, graph chain rule, and implicit sensitivities |
 | [docs/finite-strain.md](docs/finite-strain.md) | The finite-strain chains: Eulerian Hencky (ln V, push-forward) for isotropic laws, Lagrangian Seth–Hill strains ((C^{m/2} − I)/m, pull-back) for anisotropic ones, and what the user must ensure: stress and tangent from one node |
 
 ## Architecture

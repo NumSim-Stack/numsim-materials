@@ -67,7 +67,7 @@ nm::object_spec<param_type> shape_of(std::string const &shape, T aspect_ratio, s
 /// K, G -> isotropic tangents; nu of the matrix -> Eshelby nodes -> phases (matrix first) ->
 /// mean_field_composite_global `kernel` -> linear_stress. Self-consistent carries the shapes in its kernel.
 std::unique_ptr<ctx_type> build(std::string const &kernel, std::vector<phase_spec> const &inclusions,
-                                std::string const &matrix = "matrix") {
+                                std::string const &matrix = "matrix", int max_iterations = 100) {
   auto owner{std::make_unique<ctx_type>()};
   auto &ctx{*owner};
   param_type p;
@@ -120,6 +120,7 @@ std::unique_ptr<ctx_type> build(std::string const &kernel, std::vector<phase_spe
   if (kernel == "self_consistent") {
     kp.insert<std::map<std::string, nm::object_spec<param_type>>>("shapes", shapes);
     kp.insert<T>("tolerance", 1e-13);
+    kp.insert<int>("max_iterations", int(max_iterations));
   }
   p.clear();
   add<nm::mean_field_composite_global<policy>>(ctx, "mf",
@@ -229,6 +230,23 @@ TEST(MeanField, SelfConsistentIsSymmetricInThePhasesAndStifferThanMoriTanaka) {
               1e-8 * tmech::norm(scs->get<tensor4>("mf", "tangent")));
 }
 
+TEST(MeanField, HostResetDiscardsThePreviousPointsSelfConsistentSeed) {
+  // A uniform material converges immediately from Voigt. A stale guess from
+  // another integration point would require a step, which the budget forbids.
+  auto ctx = build("self_consistent", {{"s", "matrix", "sphere", 0.3}}, "matrix", 1);
+  auto const cp = ctx->checkpoint();
+  for (int i = 0; i < 2; ++i) {
+    if (i == 0)
+      ctx->revert();
+    else
+      ctx->restore(cp);
+    T const K = Km * (i + 2);
+    ctx->find("matrix_K")->set_parameter<T>("value", T(K));
+    ASSERT_NO_THROW(ctx->update());
+    EXPECT_NEAR(tmech::norm(tensor4{ctx->get<tensor4>("mf", "tangent") - nm::isotropic_stiffness<T, 3>(K, Gm)}), 0, 1e-12);
+  }
+}
+
 // homogenisation once: the fixed point converges inside one update, so another changes nothing
 TEST(MeanField, SelfConsistentConvergesInOneUpdate) {
   auto ctx{build("self_consistent", {{"s", "stiff", "sphere", 0.3}})};
@@ -329,7 +347,7 @@ TEST(MeanField, SelfConsistentFromJson) {
     {"type": "phase", "name": "spheres", "tangent_source": "Ci", "fraction_source": "c"},
     {"type": "phase", "name": "matrix", "tangent_source": "Cm", "fraction_source": "cm"},
     {"type": "mean_field_composite_global", "name": "mf", "phases": ["matrix", "spheres"],
-     "kernel": {"type": "self_consistent", "tolerance": 1e-13, "shapes": {"matrix": {"type": "sphere"}, "spheres": {"type": "sphere"}}}},
+     "kernel": {"type": "self_consistent", "method": "newton", "tolerance": 1e-13, "shapes": {"matrix": {"type": "sphere"}, "spheres": {"type": "sphere"}}}},
     {"type": "linear_stress", "name": "composite", "tangent_source": "mf", "strain_source": "strain"}]})")(ctx, {});
   ctx.update();
   auto reference{build("self_consistent", {{"s", "stiff", "sphere", 0.4}})};

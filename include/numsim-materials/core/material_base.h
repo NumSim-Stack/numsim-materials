@@ -2,6 +2,7 @@
 #define MATERIAL_BASE_H
 
 #include <algorithm>
+#include <functional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -11,6 +12,7 @@
 #include <numsim-core/wrapper.h>
 
 #include "numsim-materials/core/material_interface.h"
+#include "numsim-materials/core/parameter_helpers.h"
 
 namespace numsim::materials {
 
@@ -52,13 +54,10 @@ public:
   material_base(parameter_handler const& parameter,
                 property_handler& properties,
                 material_handler& /*materials*/)
-      : base(parameter, properties)
+      : base(checked(parameter), properties)
   {
-    // Validation only. Registration in the material handler happens in
-    // object_store::create, AFTER the derived constructor has returned -- see
-    // the note there.
-    static auto check_para{Derived::parameters()};
-    check_para.check_parameter(base::m_parameter_handler);
+    // Registration in the material handler happens in object_store::create,
+    // AFTER the derived constructor has returned -- see the note there.
   }
 
   material_base(material_base const&) = delete;
@@ -125,6 +124,22 @@ protected:
   [[deprecated("declare the reads of the callback filling it: add_callback(...).reads(...)")]]
   void constant_output(T const& output, std::vector<input_wire_base const*> reads) {
     base::declare_constant(&output, std::move(reads));
+  }
+
+  /// `output` (as add_output or add_history_output returned it), a tensor of rank 2 or 4, has no minor symmetry, as F:
+  /// a derivative with respect to it keeps all its entries, and the partials of its readers are checked in all of them.
+  template <typename V>
+  void unsymmetric_output(V const& output) {
+    using value = derivatives::value_of_t<V>;
+    static_assert(std::is_same_v<value, tmech::tensor<value_type, Dim, 2>> || std::is_same_v<value, tmech::tensor<value_type, Dim, 4>>,
+                  "unsymmetric_output(): a tensor of rank 2 or 4");
+    base::declare_unsymmetric(&output);
+  }
+
+  /// Declares the admissible tensor space; the rank comes from the output's C++ type.
+  template <typename V>
+  void output_symmetry(V const& output, tensor_symmetry symmetry) {
+    base::declare_tensor_symmetry(&output, symmetry);
   }
 
   /// A callback bound by add_callback() and the outputs it fills; their constness follows from its reads.
@@ -251,6 +266,16 @@ protected:
   /// ranges of such pointers, none with a callback of its own.
   template <typename... Outputs>
   auto add_callback(void (Derived::*callback)(), Outputs const&... outputs) {
+    if (!callback)
+      throw std::logic_error("add_callback(): material '" + base::m_name + "' bound a null callback");
+    Derived& obj{static_cast<Derived&>(*this)};
+    return add_callback(std::function<void()>{[&obj, callback] { (obj.*callback)(); }}, outputs...);
+  }
+
+  /// A callable may capture a phase index by value to bind separate per-phase callbacks. Captured
+  /// references must outlive the material's properties, just as for the member-function overload.
+  template <typename... Outputs>
+  auto add_callback(std::function<void()> callback, Outputs const&... outputs) {
     callback_handle<(detail::verifiable<detail::output_t<Outputs>> && ...)> handle{*this};
     if (!callback)
       throw std::logic_error("add_callback(): material '" + base::m_name + "' bound a null callback");
@@ -261,7 +286,7 @@ protected:
         bound != handle.m_outputs.end())
       throw std::logic_error("add_callback(): '" + base::m_name + "::" + base::output_name(*bound) +
                              "' has a callback or a writer already");
-    bind_callback(base::output_name(handle.m_outputs.front()), callback);
+    bind_callback(base::output_name(handle.m_outputs.front()), std::move(callback));
     for (auto const* output : handle.m_outputs | std::views::drop(1))
       base::declare_written_by(output, handle.m_outputs.front());
     return handle;
@@ -283,6 +308,19 @@ protected:
   }
 
 private:
+  /// `parameter` with the defaults applied, checked before the base reads "name": a missing name is listed with the rest.
+  static parameter_handler checked(parameter_handler parameter) {
+    static auto const check_para{Derived::parameters()};
+    try {
+      check_parameters(check_para, parameter);
+    } catch (std::invalid_argument const& e) {
+      if (parameter.contains("name") && parameter.data("name").type() == typeid(std::string))
+        throw std::invalid_argument("material '" + parameter.template get<std::string>("name") + "': " + e.what());
+      throw;
+    }
+    return parameter;
+  }
+
   template <typename P, typename A>
   static void collect(std::vector<P>& to, A const& output) {
     if constexpr (std::is_pointer_v<A>) {
@@ -304,8 +342,13 @@ private:
   /// member declaration order (m_store destroyed before m_properties).
   void bind_callback(std::string const& property_name, void (Derived::*callback)()) {
     Derived& obj = static_cast<Derived&>(*this);
-    if (auto p = base::m_property_handler.find(base::m_name, property_name))
-      (*p)->traits().update = [&obj, callback]() { (obj.*callback)(); };
+    bind_callback(property_name, [&obj, callback]() { (obj.*callback)(); });
+  }
+
+  void bind_callback(std::string const& property_name, std::function<void()> callback) {
+    auto p = base::m_property_handler.find(base::m_name, property_name);
+    if (!p) throw std::logic_error("bind_callback(): missing output " + property_name);
+    (*p)->traits().update = std::move(callback);
   }
 };
 

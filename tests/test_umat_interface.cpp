@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <array>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -149,7 +150,11 @@ struct Registration {
 const Registration registration_{};
 
 /// CMNAME as Fortran passes it: character*80, blank padded, no NUL.
-/// Call umat_ with the full Abaqus argument list.
+/// Call the UMAT entry point (umat_ unless a test selects another) with the
+/// full Abaqus argument list.
+using umat_entry = decltype(&umat_);
+umat_entry entry_point = &umat_;
+
 void call_umat(const std::string& name, T* stress, T* statev, T* ddsdde,
                const T* stran, const T* dstran, T total_time, T dtime, int ndi,
                int nshr, int ntens, int nstatv, T* pnewdt,
@@ -177,7 +182,7 @@ void call_umat(const std::string& name, T* stress, T* statev, T* ddsdde,
   const T dfgrd1[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   const int noel = 1, npt = 1, layer = 1, kspt = 1, jstep = 1, kinc = 1;
 
-  umat_(stress, statev, ddsdde, sse, spd, scd, &rpl, ddsddt.data(),
+  entry_point(stress, statev, ddsdde, sse, spd, scd, &rpl, ddsddt.data(),
         drplde.data(), &drpldt, stran, dstran, time, &dtime, &temp, &dtemp,
         &predef, &dpred, cm.buf, &ndi, &nshr, &ntens, &nstatv, props, &nprops,
         coords, drot, pnewdt, &celent, dfgrd0, dfgrd1, &noel, &npt, &layer,
@@ -255,6 +260,29 @@ TEST(UmatInterface, DrivesJ2ThroughTheFortranEntryPoint) {
   for (std::size_t i = 0; i < statev.size(); ++i)
     EXPECT_DOUBLE_EQ(statev[i], ref_statev[i]) << "statev slot " << i;
 }
+
+#if defined(_WIN32)
+/// Abaqus on Windows calls UMAT; it has to give exactly what umat_ gives.
+TEST(UmatInterface, TheWindowsEntryPointMatchesUmat) {
+  auto run = [](umat_entry entry) {
+    entry_point = entry;
+    std::vector<T> statev(7, 0.0);
+    T stran[6] = {0, 0, 0, 0, 0, 0};
+    const T dstran[6] = {0.01, -0.0025, 0.0, 0.005, 0.0, 0.0};
+    std::array<T, 6> stress{};
+    T ddsdde[36], pnewdt = 1.0;
+    for (int step = 0; step < 10; ++step) {
+      call_umat("J2STEEL", stress.data(), statev.data(), ddsdde, stran, dstran,
+                0.1 * step, 0.1, 3, 3, 6, static_cast<int>(statev.size()),
+                &pnewdt);
+      for (std::size_t i = 0; i < 6; ++i) stran[i] += dstran[i];
+    }
+    entry_point = &umat_;
+    return stress;
+  };
+  EXPECT_EQ(run(&UMAT), run(&umat_));
+}
+#endif
 
 TEST(UmatInterface, PlaneStressThroughTheFortranEntryPoint) {
   std::vector<T> statev(8, 0.0);  // 7 + the out-of-plane slot

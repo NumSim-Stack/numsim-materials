@@ -88,6 +88,15 @@ def parameter_section(run: RunOutput, expr: Expressions) -> str:
     return out + "<h3>Material parameters as used</h3>" + table(["material", "type", "parameter", "value"], rows)
 
 
+def plugin_section(spec: dict) -> str:
+    """The plugins material_report loaded, with the materials each registered."""
+    plugins = spec.get("plugins", [])
+    if not plugins:
+        return ""
+    rows = [[p["file"], ", ".join(p["materials"])] for p in plugins]
+    return "<h2>Plugins</h2>" + table(["file", "materials"], rows)
+
+
 # --- results ----------------------------------------------------------------------------------
 
 def load_case_section(run: RunOutput) -> str:
@@ -164,7 +173,7 @@ def report_page(run: RunOutput, expr: Expressions, checks: list[CheckResult], fi
     passed = sum(c.passed for c in checks) + sum(s.passed for s in studies)
     meta = (f"{passed}/{len(checks) + len(studies)} checks passed · {'all steps converged' if run.converged else 'a case did not converge'}"
             f" · {esc(revision(folder))} · {datetime.date.today().isoformat()}")
-    body = (f'<div class="meta">{meta}</div>' + parameter_section(run, expr) + load_case_section(run)
+    body = (f'<div class="meta">{meta}</div>' + plugin_section(run.spec) + parameter_section(run, expr) + load_case_section(run)
             + check_section(checks, check_plots) + study_section(studies, study_plots) + figure_section(run.spec, figures)
             + graph_section(run))
     return page(run.spec.get("title", folder.name), body)

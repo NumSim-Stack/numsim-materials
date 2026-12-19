@@ -304,6 +304,8 @@ private:
     std::unordered_set<std::string> names;
     for (const auto& s : specs) {
       if (s.name.empty()) fail("unknown names must not be empty");
+      if (s.kind == unknown_kind::sym_tensor4)
+        fail("sym_tensor4 is supported by the graph system, not vector_newton");
       if (!names.insert(s.name).second)
         fail("duplicate unknown name '" + s.name +
              "' — names must be unique, or the two unknowns would silently "
@@ -354,6 +356,7 @@ private:
     switch (s.kind) {
       case unknown_kind::scalar:     emplace_state<scalar_k>(s.name); break;
       case unknown_kind::sym_tensor: emplace_state<sym_k>(s.name);    break;
+      case unknown_kind::sym_tensor4: throw std::logic_error("vector_newton: unsupported sym_tensor4 unknown");
     }
   }
 
@@ -396,6 +399,7 @@ private:
     switch (si.kind) {
       case unknown_kind::scalar:     add_block_j<scalar_k>(sj, si.name, i, j); break;
       case unknown_kind::sym_tensor: add_block_j<sym_k>(sj, si.name, i, j);    break;
+      case unknown_kind::sym_tensor4: throw std::logic_error("vector_newton: unsupported sym_tensor4 unknown");
     }
   }
 
@@ -407,6 +411,8 @@ private:
         emplace_block<UI, scalar_k>(name_i, sj.name, i, j); break;
       case unknown_kind::sym_tensor:
         emplace_block<UI, sym_k>(name_i, sj.name, i, j); break;
+      case unknown_kind::sym_tensor4:
+        throw std::logic_error("vector_newton: unsupported sym_tensor4 unknown");
     }
   }
 
