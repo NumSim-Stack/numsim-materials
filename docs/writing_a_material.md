@@ -109,6 +109,11 @@ See [Tensor spaces in the property graph](tensor-spaces.md) for the mathematical
 - pointers (a null pointer is skipped);
 - ranges of pointers.
 
+An indexed computation may instead bind a callable, for example
+`add_callback([this, r] { compute_phase(r); }, *outputs[r]).reads(*inputs[r])`.
+Capture an index by value; captured references must remain valid for the lifetime of the material's
+properties. Separate callbacks let each phase declare only its own local dependencies.
+
 The handle then declares what the callback reads besides its parameters:
 
 | declaration | the callback reads | the engine |

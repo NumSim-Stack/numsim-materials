@@ -378,6 +378,17 @@ public:
     if (auto const it{std::ranges::find(m_partials, block, [](auto const& p) { return p.block.get(); })}; it != m_partials.end())
       it->block->add_readers(readers);
   }
+  bool checking_perturbation() const noexcept { return m_checking_perturbation; }
+  /// Only the perturbed callback may evaluate a smooth extension off a constraint.
+  template<class Run>
+  void run_perturbed(Run const& run) {
+    struct restore {
+      bool& flag;
+      bool previous;
+      ~restore() { flag = previous; }
+    } guard{m_checking_perturbation, std::exchange(m_checking_perturbation, true)};
+    run();
+  }
   /// Makes want_partial() true for every partial of the requested callbacks, as the finite-difference check needs.
   void request_all_partials(bool on) noexcept { m_all_partials = on; }
 
@@ -895,6 +906,7 @@ private:
   std::vector<fill_declaration> m_fills;
   bool m_want_partials{false};
   std::uint8_t m_want_readers{derivatives::every_reader}; ///< the readers the running fill writes for
+  bool m_checking_perturbation{false};
   bool m_all_partials{false};
   property_base_type const* m_running{nullptr}; ///< the callback run_callback() runs
   std::size_t* m_revision{nullptr};
