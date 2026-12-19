@@ -2,6 +2,7 @@
 #define NUMSIM_MATERIALS_DRIVER_DEFORMATION_GRADIENT_DRIVER_H
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
@@ -14,6 +15,7 @@
 #include "numsim-materials/core/errors.h"
 #include "numsim-materials/driver/external_state_source.h"
 #include "numsim-materials/driver/load_control.h"
+#include "numsim-materials/driver/tangent_error.h"
 
 /// One material point at finite strain under mixed F / P control: Newton on the free components of F.
 ///
@@ -70,8 +72,9 @@ public:
         m_tolerance(m_parameters.template get<value_type>("tolerance")),
         m_max_iter(m_parameters.template get<int>("max_iter")),
         m_fd_step(m_parameters.template get<value_type>("fd_step")) {
-    if (m_max_iter < 0 || !(m_tolerance >= 0) || !(m_fd_step > 0))
-      throw fatal_error("deformation_gradient_driver: max_iter and tolerance must be >= 0, fd_step > 0");
+    if (m_max_iter < 0 || !(m_tolerance >= 0) || !std::isfinite(m_tolerance) || !(m_fd_step > 0) ||
+        !std::isfinite(m_fd_step))
+      throw fatal_error("deformation_gradient_driver: max_iter and finite tolerance must be >= 0, finite fd_step > 0");
     if (!text("time_source").empty())
       m_time = &m_point.template input<external_scalar_source<Traits>>(text("time_source"));
   }
@@ -82,20 +85,21 @@ public:
     auto const &M{c.stress_projector()};
     tensor4 const N{c.deformation_projector()};
     tensor2 const start{accepted_F()};
-    step_result res{.F = tmech::dcontract(N, F) + tmech::dcontract(M, start), .time = time, .dt = dt};
+    step_result res{.F = tmech::dcontract(N, c.prescribed_F(F)) + tmech::dcontract(M, start), .time = time, .dt = dt};
     for (int it{0}; it <= m_max_iter; ++it) {
       evaluate(res.F, time, dt);
       res.stress = m_stress;
       res.tangent = m_tangent;
       tensor2 const r{tmech::dcontract(M, tensor2{res.stress - P})};
       res.residuals.push_back(tmech::norm(r));
+      auto const stiffness{tmech::norm(res.tangent)};
       // as for small strain: the step's own stress scale when P passes through zero
       auto const scale{std::max({tmech::norm(res.stress), tmech::norm(tensor2{tmech::dcontract(M, P)}),
-                                 tmech::norm(res.tangent) * tmech::norm(tensor2{res.F - start})})};
+                                 stiffness * tmech::norm(tensor2{res.F - start})})};
       // near F = I, P is a difference of O(|dP/dF| |F|) terms: the residual cannot fall below their roundoff
-      auto const roundoff{2 * std::numeric_limits<value_type>::epsilon() * tmech::norm(res.tangent) *
-                          tmech::norm(res.F)};
-      if (res.residuals.back() <= std::max(m_tolerance * scale, roundoff)) {
+      auto const roundoff{2 * std::numeric_limits<value_type>::epsilon() * stiffness * tmech::norm(res.F)};
+      if (std::isfinite(scale) && std::isfinite(roundoff) &&
+          res.residuals.back() <= std::max(m_tolerance * scale, roundoff)) {
         res.converged = true;
         break;
       }
@@ -114,28 +118,13 @@ public:
   void reject() { m_point.reset(); }
 
   /// Error of dP/dF of the trial `res` against central differences, relative to the differences, before accept().
-  /// The trial is evaluated again afterwards, also after a throw, so accepting it is unaffected.
-  value_type tangent_error(step_result const &res) try {
-    tensor4 fd;
-    auto const &basis{materials::full_basis<value_type>()};
-    for (auto const &E : basis) {
-      evaluate(tensor2{res.F + m_fd_step * E}, res.time, res.dt);
-      tensor2 const plus{m_stress};
-      evaluate(tensor2{res.F - m_fd_step * E}, res.time, res.dt);
-      fd += tmech::otimes(tensor2{(plus - m_stress) / (2 * m_fd_step)}, E);
-    }
-    evaluate(res.F, res.time, res.dt);
-    // floor: the roundoff of the differences, about eps |stress| / fd_step per direction
-    auto const noise{static_cast<value_type>(basis.size()) * std::numeric_limits<value_type>::epsilon() *
-                     tmech::norm(res.stress) / m_fd_step};
-    auto const scale{std::max(tmech::norm(fd) + noise, std::numeric_limits<value_type>::min())};
-    return tmech::norm(tensor4{fd - res.tangent}) / scale;
-  } catch (...) {
-    try {
-      evaluate(res.F, res.time, res.dt);
-    } catch (...) { // the trial throws again: the point stays failed
-    }
-    throw;
+  /// Absolute error at zero stress and zero reference tangent. Restore the trial after a perturbation throws.
+  value_type tangent_error(step_result const &res) {
+    return detail::tangent_error(res.F, res.stress, res.tangent, m_fd_step, materials::full_basis<value_type>(),
+                                 [&](tensor2 const &x) -> tensor2 const & {
+                                   evaluate(x, res.time, res.dt);
+                                   return m_stress;
+                                 });
   }
 
   [[nodiscard]] tensor2 const &accepted_F() const noexcept { return m_F.deformation_gradient().old_value(); }

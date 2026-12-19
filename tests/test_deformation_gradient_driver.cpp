@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <type_traits>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <stdexcept>
 #include <tmech/tmech.h>
@@ -77,13 +78,15 @@ param_type parameters() {
   return p;
 }
 
-TEST(DeformationControl, UniaxialStressFreesEverythingButEleven) {
+TEST(DeformationControl, UniaxialStressFreesBothLateralStretches) {
   auto const I{tmech::eye<T, 3, 2>()};
   tensor2 const free{tmech::dcontract(control::uniaxial_stress().stress_projector(), I)};
   EXPECT_DOUBLE_EQ(free(0, 0), 0);
   EXPECT_DOUBLE_EQ(free(1, 1), 1);
   tensor2 g;
   g(1, 0) = 1; // the 21 component is its own slot
+  EXPECT_EQ(control::uniaxial_stress().prescribed_F(g)(1, 0), 0);
+  EXPECT_EQ(control::mixed({"12", "13", "22", "23", "33"}).prescribed_F(g)(1, 0), 1);
   EXPECT_DOUBLE_EQ(tensor2{tmech::dcontract(control::mixed({"21"}).stress_projector(), g)}(1, 0), 1);
   EXPECT_DOUBLE_EQ(tensor2{tmech::dcontract(control::mixed({"12"}).stress_projector(), g)}(1, 0), 0);
 }
@@ -200,6 +203,11 @@ TEST(DeformationGradientDriver, InvalidSettingsAreFatal) {
   auto p{parameters()};
   p.insert<int>("max_iter", -1);
   EXPECT_THROW(static_cast<void>(driver{ctx, p}), u::fatal_error);
+  for (auto const *key : {"tolerance", "fd_step"}) {
+    auto invalid{parameters()};
+    invalid.insert<T>(key, std::numeric_limits<T>::infinity());
+    EXPECT_THROW(static_cast<void>(driver{ctx, invalid}), u::fatal_error);
+  }
 }
 
 TEST(DeformationGradientDriver, StressAndTangentPropertiesAreParameters) {

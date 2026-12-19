@@ -53,12 +53,17 @@ private:
 template <typename T>
 class deformation_control {
 public:
+  using tensor2 = tmech::tensor<T, 3, 2>;
   using tensor4 = tmech::tensor<T, 3, 4>;
 
   static deformation_control deformation() { return deformation_control{}; }
-  /// F11 and F21 = F31 = F32 = 0 prescribed, P12, P13, P22, P23, P33 controlled: P is uniaxial for any material.
-  /// The zero lower part fixes the rotation of F = R U; a prescribed F with a rotation in it is not meaningful.
-  static deformation_control uniaxial_stress() { return mixed({"12", "13", "22", "23", "33"}); }
+  /// Take only F11 from the prescribed F. Fix F21 = F31 = F32 = 0 to remove rigid rotations.
+  /// With P12, P13, P22, P23, P33 targeted to zero, symmetry of P F^T then forces P21 = P31 = P32 = 0.
+  static deformation_control uniaxial_stress() {
+    auto c{mixed({"12", "13", "22", "23", "33"})};
+    c.m_uniaxial = true;
+    return c;
+  }
   static deformation_control mixed(std::initializer_list<std::string_view> stress_components) {
     return mixed(std::span{stress_components.begin(), stress_components.size()});
   }
@@ -84,8 +89,16 @@ public:
     return tensor4{tmech::otimesu(I, I) - m_M};
   }
 
+  /// Apply the uniaxial rotation constraint even when the caller supplied a previous sheared F.
+  [[nodiscard]] tensor2 prescribed_F(tensor2 F) const {
+    if (m_uniaxial)
+      F(1, 0) = F(2, 0) = F(2, 1) = T{};
+    return F;
+  }
+
 private:
   deformation_control() = default;
+  bool m_uniaxial{false};
   tensor4 m_M;
 };
 

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -302,6 +303,11 @@ TEST(MaterialPointDriver, InvalidSettingsAreFatal) {
                u::fatal_error);
   EXPECT_THROW(static_cast<void>(driver{ctx, with([](auto &p) { p.template insert<T>("tolerance", -1); })}),
                u::fatal_error);
+  for (auto const *key : {"tolerance", "fd_step"}) {
+    auto invalid{parameters_for("elastic")};
+    invalid.insert<T>(key, std::numeric_limits<T>::infinity());
+    EXPECT_THROW(static_cast<void>(driver{ctx, invalid}), u::fatal_error);
+  }
 }
 
 TEST(MaterialPointDriver, ParametersAreChecked) {
@@ -357,6 +363,12 @@ TEST(MaterialPointDriver, TangentErrorOfAZeroTangentIsFinite) {
   driver none(ctx, parameters_for("void"));
   auto const res{none.step(axial(1e-3), tensor2{}, control::strain(), 0, 1)};
   EXPECT_EQ(none.tangent_error(res), 0);
+  auto bad{parameters_for("void")};
+  bad.insert<std::string>("tangent_source", "elastic");
+  driver spurious(ctx, bad);
+  auto const flat{spurious.step(axial(1e-3), tensor2{}, control::strain(), 0, 1)};
+  EXPECT_DOUBLE_EQ(spurious.tangent_error(flat), tmech::norm(flat.tangent));
+
   auto p{parameters_for("elastic")};
   p.insert<std::string>("tangent_source", "void");
   driver missing(ctx, p);
