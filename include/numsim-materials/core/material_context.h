@@ -143,7 +143,7 @@ public:
   /// until revert(), restore(), load_state() or a successful update().
   void mark_failed() noexcept { m_engine.mark_failed(); }
 
-  /// The last update threw or was failed by mark_failed().
+  /// An update or history reload failed, or the caller rejected the trial with mark_failed().
   [[nodiscard]] bool failed() const noexcept { return m_engine.failed(); }
 
   /// d(output)/d(input) by finite differences along the host path: per perturbation the callbacks' histories
@@ -170,10 +170,14 @@ public:
   /// Save all history property state to a binary file: per property its name, its byte count and its bytes.
   void save_state(const std::string& path) const {
     check_finalized("save_state");
+    m_engine.check_not_failed("save_state"); // before opening truncates the previous checkpoint
     std::ofstream out(path, std::ios::binary);
     if (!out)
       throw std::runtime_error("save_state: cannot open '" + path + "'");
     save_state(out);
+    out.close();
+    if (!out)
+      throw std::runtime_error("save_state: cannot write '" + path + "'");
   }
 
   /// save_state() into a binary stream.
@@ -191,7 +195,8 @@ public:
 
   /// Load history property state from a binary file. Every history property of this context is restored by
   /// name, in any creation order. A property missing on either side throws before anything is restored; one of
-  /// another size throws when it is reached.
+  /// another size throws when it is reached. If deserialization fails, restore a valid checkpoint
+  /// before continuing. revert() only resets trial values and cannot repair the accepted history.
   void load_state(const std::string& path) {
     check_finalized("load_state");
     std::ifstream in(path, std::ios::binary);
@@ -206,8 +211,11 @@ public:
     std::unordered_map<std::string, std::string> saved;
     while (in.peek() != std::istream::traits_type::eof()) {
       auto key{read_string(in, path)};
-      saved[std::move(key)] = read_string(in, path);
+      if (!saved.emplace(key, read_string(in, path)).second)
+        throw std::runtime_error("load_state: duplicate property '" + key + "' in '" + path + "'");
     }
+    if (in.bad() || !in.eof())
+      throw std::runtime_error("load_state: cannot read '" + path + "'");
     std::vector<property_base*> restored;
     std::string missing;
     for (auto* prop : m_engine.property_execution_order())

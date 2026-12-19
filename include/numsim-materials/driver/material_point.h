@@ -60,12 +60,13 @@ public:
         m_max_passes(m_parameters.template get<int>("max_passes")) {
     if (!m_ctx.is_finalized())
       throw fatal_error("material_point: the context must be finalized first");
+    std::vector<umat::statev_exclusion> exclusions;
     for (auto const &name : m_inputs) {
       if (!m_ctx.find(name))
         throw fatal_error("material_point: input '" + name + "' is not a material in this context");
       for (auto const *prop : m_ctx.property_execution_order())
         if (prop->is_history() && prop->traits().id.owner == name)
-          m_exclusions.emplace_back(name, prop->traits().id.name);
+          exclusions.emplace_back(name, prop->traits().id.name);
     }
     for (auto const &source : m_parameters.template get<std::vector<std::string>>("host_owned")) {
       auto const src{connection_source::parse(source)};
@@ -73,10 +74,10 @@ public:
             return prop->is_history() && prop->traits().id.owner == src.material && prop->traits().id.name == src.property;
           }))
         throw fatal_error("material_point: host_owned '" + source + "' is not a history property in this context");
-      m_exclusions.emplace_back(src.material, src.property);
+      exclusions.emplace_back(src.material, src.property);
     }
-    if (!(m_tolerance >= 0) || m_max_passes < 1)
-      throw fatal_error("material_point: residual_tolerance must be >= 0 and max_passes >= 1");
+    if (!std::isfinite(m_tolerance) || m_tolerance < 0 || m_max_passes < 1)
+      throw fatal_error("material_point: residual_tolerance must be finite and >= 0 and max_passes >= 1");
     if (auto const &source{m_parameters.template get<std::string>("residual_source")}; !source.empty())
       m_residual = &output<value_type>(source);
     for (auto *material : m_ctx.materials())
@@ -89,7 +90,7 @@ public:
       m_live_slots[reader->index()] = true;
     // an engine-owned point may hold history no host buffer can: that only fails host-owned use
     try {
-      m_host_map.emplace(m_ctx, m_exclusions);
+      m_host_map.emplace(m_ctx, exclusions);
     } catch (fatal_error const &e) {
       m_host_map_error = e.what();
     }
@@ -116,6 +117,7 @@ public:
   void bind_props(std::span<value_type const> props) {
     if (m_props_readers.empty())
       return;
+    m_props_bound = false;
     if (props.size() < m_props_needed)
       throw fatal_error("material_point: the model reads " + std::to_string(m_props_needed) +
                               " host constants but this call supplied " + std::to_string(props.size()) +
@@ -183,12 +185,12 @@ public:
 
   /// One graph update; with the deprecated residual_source, repeated until that residual is converged (a graph
   /// whose fixed point is declared with converges() is converged after the first). A throw fails the context for
-  /// every point over it until reset() or restore(); a successful evaluate() clears an unconverged residual.
+  /// every point over it until reset() or restore(); a successful retry clears a missing binding or unconverged residual.
   void evaluate() {
-    if (!m_props_readers.empty() && !m_props_bound)
-      throw fatal_error("material_point: this model reads its material constants per call — call bind_props() "
-                              "before evaluating");
     try {
+      if (!m_props_readers.empty() && !m_props_bound)
+        throw fatal_error("material_point: this model reads its material constants per call — call bind_props() "
+                          "before evaluating");
       update();
     } catch (...) {
       m_ctx.mark_failed();
@@ -259,17 +261,17 @@ private:
       return;
     // the negated test also keeps a NaN residual unconverged
     for (int pass{1}; !(std::abs(*m_residual) <= m_tolerance); ++pass) {
-      if (pass >= m_max_passes || std::isnan(*m_residual))
+      if (pass >= m_max_passes || !std::isfinite(*m_residual))
         throw cutback_error(std::format("material_point: '{}' did not reach {:g} in {} passes (last {:g})",
                                         m_parameters.template get<std::string>("residual_source"), m_tolerance,
-                                        m_max_passes, *m_residual));
+                                        pass, *m_residual));
       m_ctx.update();
     }
   }
 
   void check_not_failed(char const *what) const {
     if (m_ctx.failed())
-      throw fatal_error(std::format("material_point: {}() after a failed evaluate() over this context; reset() first", what));
+      throw fatal_error(std::format("material_point: {}() over a failed context; reset or restore a valid checkpoint first", what));
   }
 
   template <typename Source>
@@ -323,7 +325,6 @@ private:
   std::vector<std::string> m_inputs;
   value_type m_tolerance;
   int m_max_passes;
-  std::vector<umat::statev_exclusion> m_exclusions;
   value_type const *m_residual{nullptr};
   std::vector<props_scalar<Traits> *> m_props_readers;
   std::vector<bool> m_live_slots;

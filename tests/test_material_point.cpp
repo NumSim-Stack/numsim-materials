@@ -408,13 +408,17 @@ TEST(MaterialPoint, LiveConstantsAreBoundBeforeEvaluating) {
   EXPECT_FALSE(point.is_live_prop(0)) << "no reader of slot 0";
   EXPECT_FALSE(point.is_live_prop(3)) << "past the last reader";
   EXPECT_THROW(point.evaluate(), nm::umat::fatal_error) << "evaluate() before bind_props()";
+  EXPECT_THROW(point.accept(), nm::umat::fatal_error);
   std::vector<T> const too_short{1, 2};
   EXPECT_THROW(point.bind_props(too_short), nm::umat::fatal_error);
   EXPECT_THROW(point.evaluate(), nm::umat::fatal_error) << "a rejected span binds nothing";
   std::vector<T> const props{1, 2, 7};
   point.bind_props(props);
-  EXPECT_NO_THROW(trial(point, 0, 1));
+  EXPECT_NO_THROW(point.evaluate());
+  EXPECT_NO_THROW(point.accept());
   EXPECT_EQ(point.output<T>("K", "value"), 7);
+  EXPECT_THROW(point.bind_props(too_short), nm::umat::fatal_error);
+  EXPECT_THROW(point.evaluate(), nm::umat::fatal_error) << "a failed rebind cannot reuse earlier constants";
 }
 
 TEST(MaterialPoint, BoundConstantsStayAcrossReset) {
@@ -522,7 +526,7 @@ TEST(MaterialPoint, IteratesToTheResidual) {
 }
 
 TEST(MaterialPoint, ResidualCountsByMagnitudeAndNaNNeverConverges) {
-  for (T const value : {T{-1}, std::numeric_limits<T>::quiet_NaN()}) {
+  for (T const value : {T{-1}, std::numeric_limits<T>::infinity(), std::numeric_limits<T>::quiet_NaN()}) {
     ctx_type ctx;
     add<nm::constant_scalar<policy>>(ctx, "stuck", {{"value", value}});
     ctx.finalize();
@@ -537,7 +541,7 @@ TEST(MaterialPoint, InvalidResidualSettingsAreFatal) {
   ctx_type ctx;
   add<relaxer<policy>>(ctx, "relax");
   ctx.finalize();
-  for (T const tolerance : {T{-1}, std::numeric_limits<T>::quiet_NaN()}) {
+  for (T const tolerance : {T{-1}, std::numeric_limits<T>::infinity(), std::numeric_limits<T>::quiet_NaN()}) {
     auto parameters{residual("relax::residual")};
     parameters.insert<T>("residual_tolerance", tolerance);
     EXPECT_THROW((point_type{ctx, parameters}), nm::umat::fatal_error);

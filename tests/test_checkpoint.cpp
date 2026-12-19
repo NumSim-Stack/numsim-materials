@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
+#include <cstdint>
 #include <filesystem>
+#include <sstream>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -92,6 +94,53 @@ TEST(Checkpoint, RefusesAContextWithOtherProperties) {
     std::string const what{e.what()};
     EXPECT_NE(what.find("b::state"), std::string::npos) << what;
   }
+}
+
+TEST(Checkpoint, FailedSaveLeavesPreviousCheckpointIntact) {
+  checkpoint file;
+  save_two_steps({"a"}, file.path);
+  ctx_type ctx;
+  build(ctx, {"a"});
+  ctx.mark_failed();
+  EXPECT_THROW(ctx.save_state(file.path), std::logic_error);
+  ctx.load_state(file.path);
+  ctx.update();
+  EXPECT_EQ(ctx.get<T>("a", "state"), 3.0);
+}
+
+TEST(Checkpoint, FailedDeserializationNeedsAValidReload) {
+  ctx_type ctx;
+  build(ctx, {"a"});
+  auto const cp{ctx.checkpoint()};
+  std::stringstream malformed;
+  auto write = [&](std::string const &value) {
+    auto const size{static_cast<std::uint64_t>(value.size())};
+    malformed.write(reinterpret_cast<char const *>(&size), sizeof(size));
+    malformed << value;
+  };
+  write("a::state");
+  write(std::string(sizeof(T), 'x')); // only old, not new
+  EXPECT_THROW(ctx.load_state(malformed), std::runtime_error);
+  EXPECT_TRUE(ctx.failed());
+  EXPECT_THROW(ctx.revert(), std::logic_error);
+  EXPECT_THROW(ctx.update(), std::logic_error);
+  EXPECT_THROW(ctx.commit(), std::logic_error);
+  ctx.restore(cp);
+  EXPECT_FALSE(ctx.failed());
+  ctx.update();
+  EXPECT_EQ(ctx.get<T>("a", "state"), 1.0);
+}
+
+TEST(Checkpoint, DuplicatePropertyCannotClearAFailure) {
+  ctx_type ctx;
+  build(ctx, {"a"});
+  std::stringstream duplicate;
+  ctx.save_state(duplicate);
+  ctx.save_state(duplicate);
+  ctx.mark_failed();
+  EXPECT_THROW(ctx.load_state(duplicate), std::runtime_error);
+  EXPECT_TRUE(ctx.failed());
+  EXPECT_NO_THROW(ctx.revert()) << "the stream was rejected before touching any history";
 }
 
 TEST(Checkpoint, RefusesATruncatedFile) {

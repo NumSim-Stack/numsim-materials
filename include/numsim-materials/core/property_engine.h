@@ -132,7 +132,7 @@ public:
         s.system ? solve(*s.system, s.callbacks) : run(s.callbacks);
       retire([](property_base*) { return true; });
       m_evaluated = true;
-      m_rejected = false;
+      m_failure = failure::none;
     });
   }
 
@@ -214,23 +214,29 @@ public:
 
   /// The caller fails the last update (an unconverged residual): no commit() or checkpoint() until revert(),
   /// restore() or a successful update().
-  void mark_failed() noexcept { m_rejected = true; }
+  void mark_failed() noexcept {
+    if (!failed())
+      m_failure = failure::rejected;
+    m_evaluated = false;
+  }
 
-  /// The last update threw or was failed by its caller.
-  [[nodiscard]] bool failed() const noexcept { return m_failed || m_rejected; }
+  /// An update or history reload failed, or the caller rejected the trial.
+  [[nodiscard]] bool failed() const noexcept { return m_failure != failure::none; }
 
   /// Restores the history and clears a failed update.
   void revert() {
+    check_history_intact("revert");
     discard_initial_guesses();
-    m_failed = m_rejected = false;
+    m_failure = failure::none;
     for (auto* hp : m_history_properties)
       hp->revert();
   }
 
   /// revert() of the histories a callback fills: host-bound ones keep their new value.
   void revert_produced() {
+    check_history_intact("revert");
     discard_initial_guesses();
-    m_failed = m_rejected = false;
+    m_failure = failure::none;
     for (auto* hp : m_history_properties)
       if (!m_host_bound.contains(hp))
         hp->revert();
@@ -277,16 +283,18 @@ public:
   template <typename Load>
   void reload(Load&& load) {
     discard_initial_guesses();
-    m_failed = true;
+    m_failure = failure::reload;
+    m_evaluated = false;
     load();
-    m_failed = m_rejected = false;
+    m_failure = failure::none;
   }
 
   /// Throws when failed(): the context holds no trial to accept.
   void check_not_failed(char const* what) const {
-    if (m_failed)
+    check_history_intact(what);
+    if (m_failure == failure::update)
       throw std::logic_error(std::string{what} + "(): the last update threw, the context is partly updated: revert() first");
-    if (m_rejected)
+    if (m_failure == failure::rejected)
       throw std::logic_error(std::string{what} + "(): the last update did not converge: revert() first");
   }
 
@@ -408,11 +416,13 @@ public:
   void differentiate() {
     if (m_plans.empty())
       return;
-    for (auto& plan : m_plans)
-      for (auto& [mat, fill] : plan.fills)
-        mat->fill_partials(*fill);
-    for (auto& plan : m_plans)
-      finish(plan);
+    guarded("differentiate", [&] {
+      for (auto& plan : m_plans)
+        for (auto& [mat, fill] : plan.fills)
+          mat->fill_partials(*fill);
+      for (auto& plan : m_plans)
+        finish(plan);
+    });
   }
 
   void dump() const {
@@ -758,19 +768,26 @@ private:
     reactivate();
   }
 
+  // A partial reload can overwrite old values too, so reverting the trial cannot repair it.
+  void check_history_intact(char const* what) const {
+    if (m_failure == failure::reload)
+      throw std::logic_error(std::string{what} + "(): incomplete history, restore a valid checkpoint first");
+  }
+
   /// Runs `run` as the update in progress; an exception from it leaves the context failed until revert().
   template <typename Run>
   void guarded(char const* what, Run&& run) {
     if (m_running)
       throw std::logic_error(std::string{what} + "(): called from a callback; a callback reevaluates with update_property()");
-    if (m_failed)
+    check_history_intact(what);
+    if (m_failure == failure::update)
       throw std::logic_error(std::string{what} + "(): the last update threw, the context is partly updated: revert() first");
     m_running = true;
     try {
       run();
     } catch (...) {
       m_running = false;
-      m_failed = true;
+      m_failure = failure::update;
       m_evaluated = false;
       throw;
     }
@@ -1507,8 +1524,8 @@ private:
         fill->filled = 0; // the new plan may read blocks the last fill skipped
         mat->fill_partials(*fill);
       }
+      finish(plan);
     });
-    finish(plan);
   }
 
   /// Indexes the declared reads by output and runs every callback declaring partials with want_partials() as requested.
@@ -1922,8 +1939,8 @@ private:
   bool m_fold{true};
   bool m_running{false}; ///< an update is in progress
   bool m_evaluated{false}; ///< an update() ran to its end since the last failure
-  bool m_failed{false};  ///< the last update threw
-  bool m_rejected{false};  ///< the caller failed the last update (mark_failed())
+  enum class failure { none, rejected, update, reload };
+  failure m_failure{failure::none};
   std::unique_ptr<bool> m_check_reads{std::make_unique<bool>(true)}; ///< stable address for the wrapped callbacks
 };
 
