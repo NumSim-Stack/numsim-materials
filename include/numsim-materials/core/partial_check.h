@@ -146,12 +146,16 @@ std::vector<std::string> check_partials(material_context<Traits>& ctx, std::stri
       p.block->pack(packed.emplace_back(p.block->rows(out) * p.block->cols(in)).data(), out, in);
     }
     for (auto const& [p, analytic, kinds] : std::views::zip(of_callback, packed, full)) {
-      auto const [full_out, full_in]{kinds};
+      auto const& [full_out, full_in]{kinds};
       auto const& block{*p.block};
       auto const rows{block.rows(full_out)};
       std::vector<T> plus(rows), minus(rows);
       auto* source{source_of(p)};
       auto const read{key_of(source)};
+      if (!std::ranges::all_of(analytic, [](T v) { return std::isfinite(v); })) {
+        mismatches.push_back(std::format("'{}::{}' wrt '{}': non-finite partial", material, p.output->traits().id.name, read));
+        continue;
+      }
       if (T const asymmetry{block.asymmetry(full_out, full_in)}; asymmetry > tolerance) {
         mismatches.push_back(std::format("'{}::{}' wrt '{}': the partial violates the declared symmetry of its "
                                          "values (relative distance {:g} to their tensor spaces)",
@@ -172,6 +176,10 @@ std::vector<std::string> check_partials(material_context<Traits>& ctx, std::stri
         T error{0}, size{scale}, output{0};
         for (std::size_t r{0}; r < rows; ++r) {
           T const fd{(plus[r] - minus[r]) / (2 * h)};
+          if (!std::isfinite(fd)) {
+            error = std::numeric_limits<T>::infinity();
+            break;
+          }
           error = std::max(error, std::abs(fd - analytic[r + k * rows]));
           size = std::max(size, std::abs(fd));
           output = std::max({output, std::abs(plus[r]), std::abs(minus[r])});
@@ -179,7 +187,7 @@ std::vector<std::string> check_partials(material_context<Traits>& ctx, std::stri
         // Rounding of the differences, for an output no larger than the analytic block can produce: a large
         // output must not hide a small partial.
         T const allowance{10 * eps * std::min(output, scale * (read_size + h)) / h};
-        if (error > tolerance * size + allowance) {
+        if (!std::isfinite(error) || error > tolerance * size + allowance) {
           mismatches.push_back(std::format("'{}::{}' wrt '{}': {} column {} differs from central differences by {:g} "
                                            "(largest entry {:g})",
                                            material, p.output->traits().id.name, read, "tensor-space", k,

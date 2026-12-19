@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <any>
 #include <cstddef>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,13 +39,19 @@ public:
     base::add_callback(&fourth_order_row::compute, m_residual).reads(m_C, m_load).partials(m_residual, m_C, m_load);
   }
 
-  static typename base::input_parameter_controller parameters() { return base::parameters(); }
+  static typename base::input_parameter_controller parameters() {
+    auto para{base::parameters()};
+    nm::optional<bool>(para, "invalid_jacobian", false);
+    return para;
+  }
 
   void compute() {
     m_residual = m_C.get() - m_load.get() * nm::sym_identity<value_type, Dim>();
     if (base::want_partials()) {
       nm::derivatives::identity<value_type, Dim>(4, &base::partial(m_residual, m_C));
       base::partial(m_residual, m_load) = -nm::sym_identity<value_type, Dim>();
+      if (base::template get_parameter<bool>("invalid_jacobian"))
+        base::partial(m_residual, m_C).raw_data()[0] = std::numeric_limits<value_type>::infinity();
     }
   }
 
@@ -153,10 +160,10 @@ private:
   nm::input_property<tensor4, nm::property_traits> const& m_x;
 };
 
-TEST(SystemTensor4, DirectDerivativeProjectsMajorSymmetricSeeds) {
+TEST(SystemTensor4, DirectDerivativeProjectsSymmetricSeeds) {
   using Policy = nm::material_policy_default;
   using tensor8 = tmech::tensor<double, 3, 8>;
-  for (auto symmetry : {nm::tensor_symmetry::major, nm::tensor_symmetry::minor_major}) {
+  for (auto symmetry : {nm::tensor_symmetry::minor, nm::tensor_symmetry::major, nm::tensor_symmetry::minor_major}) {
     nm::material_context<Policy> ctx;
     nm::test::add<fourth_order_target<Policy>>(ctx, "target", {{"symmetry", symmetry}});
     nm::test::add<full_copy<Policy>>(ctx, "copy");
@@ -185,6 +192,21 @@ void solve_fourth_order(std::string const& method) {
   tensor4 const expected{2 * nm::sym_identity<T, Dim>()};
   EXPECT_LT(nm::test::relative(ctx.template get<tensor4>("solver", "C"), expected), 1e-12);
   EXPECT_LT(nm::test::relative(ctx.template derivative<tensor4>("solver", "C", "load", "value"), nm::sym_identity<T, Dim>()), 1e-12);
+}
+
+TEST(SystemTensor4, RejectsInfiniteJacobiansEvenWhenTheSolveWouldReturnFiniteSensitivities) {
+  using Policy = nm::material_policy_default;
+  using tensor4 = tmech::tensor<double, 3, 4>;
+  nm::material_context<Policy> ctx;
+  nm::test::add<nm::residual_system<Policy>>(ctx, "solver",
+      {{"unknowns", std::vector<nm::system_unknown>{{"C", nm::unknown_kind::sym_tensor4}}},
+       {"equations", std::vector<nm::system_equation>{{"rows::residual", "C"}}}});
+  nm::test::constant(ctx, "load", 0.);
+  nm::test::add<fourth_order_row<Policy>>(ctx, "rows", {{"invalid_jacobian", true}});
+  ctx.finalize();
+  ctx.update();
+  EXPECT_FALSE(nm::check_partials(ctx, "rows").empty());
+  EXPECT_THROW(ctx.derivative<tensor4>("solver", "C", "load", "value"), nm::cutback_error);
 }
 
 TEST(SystemTensor4, NewtonUsesTheRankEightJacobianAndImplicitDerivative) {
@@ -296,6 +318,10 @@ TEST(SystemTensor4, JsonReadsSeparateRankAndSymmetryAndRejectsAmbiguity) {
   auto const unknowns{read(j)};
   EXPECT_EQ(unknowns.front().descriptor().rank, 4u);
   EXPECT_EQ(unknowns.front().descriptor().symmetry, nm::tensor_symmetry::minor_major);
+  for (auto rank : {4.5, -0.5, 1e100}) {
+    j[0]["rank"] = rank;
+    EXPECT_THROW(read(j), std::runtime_error);
+  }
   j[0]["rank"] = 2;
   EXPECT_THROW(read(j), std::runtime_error);
   j[0]["rank"] = 4;

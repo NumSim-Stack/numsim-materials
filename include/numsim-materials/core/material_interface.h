@@ -794,6 +794,10 @@ protected:
   void declare_system(system_method method, std::vector<void const*> const& unknowns, std::vector<value_type> seeds,
                       std::vector<input_wire_base const*> residuals, value_type const& tolerance, int const& max_iter,
                       system_report& report) {
+    if (residuals.empty() || (unknowns.empty() && method != system_method::picard))
+      throw std::logic_error("system(): material '" + m_name + "' requires residuals and only Picard allows no unknowns");
+    if (seeds.size() != unknowns.size() || (method == system_method::picard && !unknowns.empty() && residuals.size() != unknowns.size()))
+      throw std::logic_error("system(): material '" + m_name + "' requires one seed per unknown and matching Picard residuals");
     if (!std::ranges::all_of(residuals, [this](auto const* r) { return std::ranges::contains(m_typed_inputs, r, &std::unique_ptr<input_wire_base>::get); }))
       throw std::logic_error("system(): material '" + m_name + "' names a residual that is not one of its inputs");
     std::vector<property_base_type const*> properties;
