@@ -311,7 +311,7 @@ G=\frac{\mathbb{P}_{\mathrm{dev}}::C}{10},\qquad
 B=3K\mathbb{P}_{\mathrm{vol}}+2G\mathbb{P}_{\mathrm{dev}}.
 ```
 
-Here $`::`$ denotes contraction over all four indices. The projection is linear, so $`\delta B=\operatorname{iso}(H)`$ with the same formulas for $`\delta K`$ and $`\delta G`$. An analytical comparison uses the Eshelby tensor through
+Here $`::`$ denotes contraction over all four indices. The projection is linear, so $`\delta B=\operatorname{iso}(H)`$ with the same formulas for $`\delta K`$ and $`\delta G`$. The isotropised implementation uses the Eshelby tensor through
 
 ```math
 P_r(B)=S_r(\nu):B^{-1},\qquad
@@ -330,7 +330,7 @@ To differentiate that implementation,
 -S_r:B^{-1}:\delta B:B^{-1}.
 ```
 
-Insert this $`\delta P_r`$ into Section 7.4. The leading term of $`DR(C)[H]`$ remains $`H`$, because the residual is $`C-\mathcal{H}(C)`$, even though its reference medium is isotropised. Both kernel methods and the residual material evaluate Hill quadrature at the projected medium $`B`$ and applies the derivative in Section 7.3. Their isotropised results approximate the analytical Eshelby formulation to quadrature accuracy; the two paths need not agree to machine precision.
+Insert this $`\delta P_r`$ into Section 7.4. The leading term of $`DR(C)[H]`$ remains $`H`$, because the residual is $`C-\mathcal{H}(C)`$, even though its reference medium is isotropised. The kernel and standalone residual use the [equivalent two-coefficient expression](scs-newton.md#analytical-eshelby-polarisation) and differentiate through the bulk and shear moduli.
 
 ### 7.6 Graph implementation and configuration
 
@@ -384,7 +384,7 @@ For existing phase nodes `matrix` and `inclusion` publishing `tangent` and `volu
 }
 ```
 
-Use `scs::tangent` as the effective stiffness and `scs::concentration_<phase>` for concentrations. `reference` accepts `anisotropic` or `isotropised`; both use numerical Hill polarization in this material. Quadrature options match the kernel: `auto`, `legendre` (`quadrature_order`, default 12), or `lebedev` (`lebedev_degree`, default 41). Mapping options are `none`, `balanced`, and `flat_weight`. Shape geometry and quadrature rules remain fixed during differentiation. Phase fractions must be nonnegative and sum to one; physically admissible fraction sensitivities must preserve that sum.
+Use `scs::tangent` as the effective stiffness and `scs::concentration_<phase>` for concentrations. `reference` accepts `anisotropic` or `isotropised`; the former uses Hill quadrature and the latter uses analytical Eshelby tensors. Quadrature options match the kernel: `auto`, `legendre` (`quadrature_order`, default 12), or `lebedev` (`lebedev_degree`, default 41). Mapping options are `none`, `balanced`, and `flat_weight`. Shape geometry and quadrature rules remain fixed during differentiation. Phase fractions must be nonnegative and sum to one; physically admissible fraction sensitivities must preserve that sum.
 
 The minor-symmetric unknown has 36 independent coordinates in 3D. Major symmetry is not imposed on intermediate concentration tensors or the residual Jacobian. `newton_fd` provides a reference solve using numerical differentiation of the same residual. The standard graph solver reports failure at its iteration limit; it has no line search or SCS-specific damping. High-contrast cases or invalid trial media can therefore fail even where relaxed Picard converges. This opt-in path does not change the behavior of existing kernel-based composites.
 

@@ -528,11 +528,24 @@ TEST(MeanFieldKernels, ReadFromAJsonObject) {
 } // namespace
 
 TEST(MeanFieldKernels, AnalyticalOnlyShapeRemainsUsable) {
-  struct analytical_sphere final : mf::shape<policy> {
+  struct analytical_sphere final : mf::shape_base<analytical_sphere, policy> {
+    explicit analytical_sphere(PH p) : shape_base(std::move(p)) {}
     tensor4 eshelby(T nu) const override { return nm::eshelby::sphere(nu); }
-  } shape;
-  EXPECT_LT(relative(shape.eshelby(nu_m()), nm::eshelby::sphere(nu_m())), 1e-14);
-  EXPECT_THROW((void)shape.polarisation_rule({}), std::invalid_argument);
+  };
+  mf::shape_registry<policy>().add<analytical_sphere>("analytical_sphere");
+  auto p = self_consistent_parameters();
+  p.insert<std::map<std::string, spec>>("shapes", {{"matrix", {"analytical_sphere", {}}}, {"spheres", {"analytical_sphere", {}}}});
+  EXPECT_THROW(make("self_consistent", p), std::invalid_argument);
+  p.insert<std::string>("reference", "isotropised");
+  two_phases ph;
+  auto const expected = concentrations(*make("self_consistent", self_consistent_parameters()), ph);
+  for (auto method : {"newton", "picard"}) {
+    p.insert<std::string>("method", method);
+    auto k = make("self_consistent", p);
+    auto const A = concentrations(*k, ph);
+    expect_partition(A);
+    EXPECT_LT(relative(A[1], expected[1]), 1e-10);
+  }
 }
 
 TEST(MeanFieldKernels, IdenticalRulesShareOnlyWithinOneBinding) {

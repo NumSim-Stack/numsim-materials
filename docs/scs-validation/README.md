@@ -4,7 +4,7 @@
 
 The [C++ study](../../reports/scs_validation.cpp) runs the production graph with two isotropic phases. The matrix has bulk modulus 3 and shear modulus 1. The inclusion has both moduli multiplied by the contrast. The reference case uses 30% inclusions, contrast 10, a spherical matrix shape and an aligned spheroid with semi-axes (4, 1, 1). Each sweep varies one parameter at a time.
 
-Both methods start at Voigt and use the same [scaled residual](../scs-newton.md), scale 10, full updates and Legendre quadrature of order 12 for both shapes. The shared kernel uses the same graph residual with a relative stopping criterion, warm starts and a default Picard relaxation of 0.5.
+Both methods start at Voigt and use the same [scaled residual](../scs-newton.md), scale 10 and full updates. The anisotropic reference uses Legendre quadrature of order 12 for both shapes. The isotropised reference uses analytical Eshelby tensors. The shared kernel uses the same graph residual with a relative stopping criterion, warm starts and a default Picard relaxation of 0.5.
 
 ## Convergence
 
@@ -34,7 +34,7 @@ For the derivative along the physical fraction constraint, the graph subtracts t
 
 ## Solver cost and shape dependence
 
-The curves show median wall time on a logarithmic scale over five solves after one warm-up. Isotropised Picard reuses the two integrated Hill value coefficients and needs no Jacobian. Shading spans the observed minimum and maximum. Each timed update starts again at Voigt and excludes graph construction, trace recording and post-solve sensitivities. These Linux GCC 14 measurements used `-O3` on a shared machine. The warm-up includes construction of the isotropised gradient cache. Small differences between adjacent contrasts may reflect timing noise. Timing never determines pass or failure.
+The curves show median wall time on a logarithmic scale over five solves after one warm-up. Isotropised Picard reuses the two analytical Eshelby coefficients and needs no Jacobian. Shading spans the observed minimum and maximum. Each timed update starts again at Voigt and excludes graph construction, trace recording and post-solve sensitivities. These Linux GCC 14 measurements used `-O3` on a shared machine. Small differences between adjacent contrasts may reflect timing noise. Timing never determines pass or failure.
 
 ![Wall time per solve versus stiffness contrast for Newton and Picard.](runtime.svg)
 
@@ -47,8 +47,8 @@ The aspect ratio is the semi-axis along x₁ divided by the transverse semi-axis
 | Relative Frobenius error | Anisotropic | Isotropised | Limit |
 | --- | ---: | ---: | ---: |
 | Newton vs Picard stiffness, maximum over baseline, contrast and shape cases | 1.32e-11 | 1.53e-11 | 1e-8 |
-| Residual Jacobian at h = 1e-5 | 8.09e-11 | 1.17e-11 | 1e-7 |
-| Inclusion Hill gradient at h = 1e-5 | 3.10e-10 | 2.61e-11 | 1e-7 |
+| Residual Jacobian at h = 1e-5 | 8.09e-11 | 1.55e-11 | 1e-7 |
+| Inclusion Hill gradient at h = 1e-5 | 3.10e-10 | 3.78e-11 | 1e-7 |
 | Implicit fraction sensitivity, maximum over 12 fractions | 2.43e-8 | 2.16e-8 | 1e-6 |
 
 The comparisons establish consistency of the sampled discrete equations. They do not establish global convergence or bound the quadrature error against the continuum solution.

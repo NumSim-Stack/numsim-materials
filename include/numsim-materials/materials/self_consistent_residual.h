@@ -4,8 +4,7 @@
 #include "numsim-materials/core/isotropize.h"
 #include "numsim-materials/core/material_base.h"
 #include "numsim-materials/mean_field/self_consistent.h"
-#include "numsim-materials/mean_field/isotropic_hill_gradient.h"
-#include <memory>
+#include "numsim-materials/mean_field/eshelby_polarisation.h"
 #include <limits>
 #include <cmath>
 #include <map>
@@ -37,7 +36,7 @@ public:
     if (!(m_scale > 0) || !std::isfinite(m_scale))
       throw std::invalid_argument("self_consistent_residual: scale must be finite and positive");
     auto const options = mean_field::self_consistent_options::read(base::m_parameter_handler);
-    m_isotropic = options.reference == mean_field::reference_medium::isotropised;
+    bool const isotropic = options.reference == mean_field::reference_medium::isotropised;
     base::require_minor(m_U);
     auto const &names = base::template get_parameter<std::vector<std::string>>("phases");
     auto const &shapes = base::template get_parameter<std::map<std::string, spec>>("shapes");
@@ -47,7 +46,11 @@ public:
       auto it = shapes.find(name);
       if (it == shapes.end())
         throw std::invalid_argument("self_consistent_residual: no shape for phase '" + name + "'");
-      m_rules.add(mean_field::shape_registry<Traits>().make(it->second)->polarisation_rule(options.scheme));
+      auto const inclusion = mean_field::shape_registry<Traits>().make(it->second);
+      if (isotropic)
+        m_eshelby.emplace_back(*inclusion);
+      else
+        m_rules.add(inclusion->polarisation_rule(options.scheme));
       m_phase.push_back(&base::template add_input<tensor4>(name, "tangent", EdgeKind::Global));
       base::require_minor(*m_phase.back());
       m_fraction.push_back(&base::template add_input<T>(name, "volume_fraction", EdgeKind::Global));
@@ -55,26 +58,31 @@ public:
       m_T.push_back(&base::template add_output<tensor4>("dilute_" + name));
       m_A.push_back(&base::template add_output<tensor4>("concentration_" + name));
     }
-    if (m_isotropic) {
-      m_values.resize(m_P.size());
-      for (std::size_t r = 0; r < m_P.size(); ++r)
-        if (m_rules.first(r) == r)
-          m_values[r] = std::make_unique<value_cache>(m_rules[r]);
-    }
     auto wire = [this](auto fn, tensor4 &out, auto const &...inputs) {
       auto cb = base::add_callback(fn, out).reads(inputs...);
       if constexpr (WithPartials)
         cb.partials(out, inputs...);
     };
     wire(&self_consistent_residual::trial, m_C, m_U, m_phase, m_fraction);
-    wire(&self_consistent_residual::reference, m_B, m_C);
-    auto p = base::add_callback(&self_consistent_residual::polarisation, m_P).reads(m_B);
-    if constexpr (WithPartials) {
-      if (m_isotropic)
-        m_gradients.resize(m_P.size());
-      for (auto out : m_P)
-        p.partials(*out, m_B);
-      p.fills_partials(&self_consistent_residual::polarisation_partials);
+    if (isotropic) {
+      m_K = &base::template add_output<T>("reference_bulk_modulus");
+      m_G = &base::template add_output<T>("reference_shear_modulus");
+      auto moduli = base::add_callback(&self_consistent_residual::moduli, *m_K, *m_G).reads(m_C);
+      if constexpr (WithPartials)
+        moduli.partials(*m_K, m_C).partials(*m_G, m_C);
+      wire(&self_consistent_residual::isotropic_reference, m_B, *m_K, *m_G);
+      auto p = base::add_callback(&self_consistent_residual::analytical_polarisation, m_P).reads(*m_K, *m_G);
+      if constexpr (WithPartials)
+        for (auto out : m_P)
+          p.partials(*out, *m_K, *m_G);
+    } else {
+      wire(&self_consistent_residual::reference, m_B, m_C);
+      auto p = base::add_callback(&self_consistent_residual::polarisation, m_P).reads(m_B);
+      if constexpr (WithPartials) {
+        for (auto out : m_P)
+          p.partials(*out, m_B);
+        p.fills_partials(&self_consistent_residual::polarisation_partials);
+      }
     }
     for (std::size_t r = 0; r < m_T.size(); ++r)
       wire([this, r] { dilute(r); }, *m_T[r], m_B, *m_P[r], *m_phase[r]);
@@ -126,27 +134,37 @@ private:
     if (base::want_partial(m_C, m_U))
       mean_field::sandwich_derivative(base::partial(m_C, m_U), I(), I(), m_scale);
   }
-  void reference() {
-    m_B = m_isotropic ? isotropic_part(m_C) : m_C;
+  void moduli() {
+    auto const [K, G] = isotropize(m_C);
+    *m_K = K;
+    *m_G = G;
     if (!base::want_partials()) return;
-    auto& derivative = base::partial(m_B, m_C);
-    if (!m_isotropic) {
-      mean_field::sandwich_derivative(derivative, I(), I());
-      return;
+    base::partial(*m_K, m_C) = vol_projector<T, 3>() / T{3};
+    base::partial(*m_G, m_C) = dev_projector<T, 3>() / T{10};
+  }
+  void isotropic_reference() {
+    m_B = isotropic_stiffness<T, 3>(*m_K, *m_G);
+    if (!base::want_partials()) return;
+    base::partial(m_B, *m_K) = T{3} * vol_projector<T, 3>();
+    base::partial(m_B, *m_G) = T{2} * dev_projector<T, 3>();
+  }
+  void analytical_polarisation() {
+    for (std::size_t r = 0; r < m_P.size(); ++r) {
+      auto &P = *m_P[r];
+      m_eshelby[r].evaluate(P, *m_K, *m_G,
+                            base::want_partial(P, *m_K) ? &base::partial(P, *m_K) : nullptr,
+                            base::want_partial(P, *m_G) ? &base::partial(P, *m_G) : nullptr);
     }
-    auto const& V = vol_projector<T, 3>();
-    auto const& D = dev_projector<T, 3>();
-    derivative = tmech::otimes(V, V) + tmech::otimes(D, D) / T{5};
+  }
+  void reference() {
+    m_B = m_C;
+    if (base::want_partials())
+      mean_field::sandwich_derivative(base::partial(m_B, m_C), I(), I());
   }
   void polarisation() {
     for (std::size_t r = 0; r < m_P.size(); ++r) {
       auto const first = m_rules.first(r);
-      if (first != r)
-        *m_P[r] = *m_P[first];
-      else if (use_isotropic_moments())
-        m_values[r]->evaluate(*m_P[r], m_B(0, 1, 0, 1), m_B(0, 0, 0, 0));
-      else
-        *m_P[r] = polarisation::hill<T>(m_rules[r], m_B);
+      *m_P[r] = first == r ? polarisation::hill<T>(m_rules[r], m_B) : *m_P[first];
     }
   }
   void polarisation_partials() {
@@ -158,24 +176,10 @@ private:
       auto &dP = base::partial(*m_P[r], m_B);
       if (first != r && base::want_partial(*m_P[first], m_B)) {
         dP = base::partial(*m_P[first], m_B);
-      } else if (use_isotropic_moments()) {
-        auto &cache = m_gradients[first];
-        if (!cache)
-          cache = std::make_unique<gradient_cache>(m_rules[first]);
-        cache->evaluate(dP, m_B(0, 1, 0, 1), m_B(0, 0, 0, 0));
       } else {
         polarisation::hill_derivative_into<T>(m_rules[r], m_B, dP);
       }
     }
-  }
-  // Local partial checks perturb B outside the isotropic subspace. Use the
-  // general acoustic inverse there and for ill-conditioned trial states.
-  bool use_isotropic_moments() const {
-    if (!m_isotropic || base::checking_perturbation())
-      return false;
-    T const shear = std::abs(m_B(0, 1, 0, 1)), axial = std::abs(m_B(0, 0, 0, 0));
-    return std::min(shear, axial) >= std::numeric_limits<T>::min() &&
-           std::min(shear, axial) > std::sqrt(std::numeric_limits<T>::epsilon()) * std::max(shear, axial);
   }
   void dilute(std::size_t r) {
     tensor4 const D = m_phase[r]->get() - m_B;
@@ -234,15 +238,12 @@ private:
   tensor4 &m_C, &m_B, &m_N, &m_R;
   input_property<tensor4, property_traits> const &m_U;
   T m_scale;
-  bool m_isotropic{};
+  T *m_K{}, *m_G{};
   std::vector<input_property<tensor4, property_traits> const *> m_phase;
   std::vector<input_property<T, property_traits> const *> m_fraction;
   std::vector<tensor4 *> m_P, m_T, m_A;
   mean_field::phase_rules<Traits> m_rules;
-  using value_cache = mean_field::isotropic_hill_value<T>;
-  std::vector<std::unique_ptr<value_cache>> m_values;
-  using gradient_cache = mean_field::isotropic_hill_gradient<T>;
-  std::vector<std::unique_ptr<gradient_cache>> m_gradients;
+  std::vector<mean_field::eshelby_polarisation<Traits>> m_eshelby;
 };
 
 } // namespace numsim::materials

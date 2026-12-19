@@ -2,8 +2,8 @@
 #include "numsim-materials/core/polarisation.h"
 #include "numsim-materials/core/elastic_constants.h"
 #include "numsim-materials/core/tensor_space.h"
-#include "numsim-materials/mean_field/isotropic_hill_gradient.h"
-#include <memory>
+#include "numsim-materials/mean_field/eshelby_polarisation.h"
+#include "numsim-materials/core/traits.h"
 #include "test_support.h"
 namespace {
 namespace nm = numsim::materials;
@@ -33,25 +33,40 @@ TEST(PolarisationDerivative, MatchesActualDiscreteRule) {
   }
 }
 
-TEST(PolarisationDerivative, IsotropicMomentsPreserveEveryMediumPartial) {
-  using gradient = tmech::tensor<double, 3, 8>;
-  using moments = nm::mean_field::isotropic_hill_gradient<double>;
-  auto const rotation = tmech::tensor<double, 3, 2>{tmech::eye<double, 3, 2>()};
-  auto expected = std::make_unique<gradient>();
-  auto actual = std::make_unique<gradient>();
-  for (auto const &rule : {nm::polarisation::lebedev<double>({1, 2, 4}, rotation, 41),
-                           nm::polarisation::legendre<double>({1, 1, 1}, rotation, 6)}) {
-    auto const cache = std::make_unique<moments>(rule);
-    nm::mean_field::isotropic_hill_value<double> const value(rule);
-    for (double shear : {1., 0.125, 10., -0.5}) {
-      auto const C = nm::isotropic_stiffness<double, 3>(3., shear);
-      nm::polarisation::hill_derivative_into<double>(rule, C, *expected);
-      tensor4 P;
-      value.evaluate(P, shear, C(0, 0, 0, 0));
-      EXPECT_LT(relative(P, nm::polarisation::hill<double>(rule, C)), 1e-12);
-      cache->evaluate(*actual, shear, C(0, 0, 0, 0));
-      EXPECT_LT(relative(*actual, *expected), 1e-12);
+TEST(PolarisationDerivative, AnalyticalEshelbyValuesAndModulusPartials) {
+  using policy = nm::material_policy_default;
+  using parameters = policy::ParameterHandler;
+  using spec = nm::object_spec<parameters>;
+  namespace mf = nm::mean_field;
+  parameters cylinder, spheroid, ellipsoid;
+  cylinder.insert<std::vector<double>>("direction", {1, 2, 3});
+  spheroid.insert<double>("aspect_ratio", 4.);
+  spheroid.insert<std::vector<double>>("direction", {2, -1, 3});
+  ellipsoid.insert<std::vector<double>>("semi_axes", {1, 2, 4});
+  for (auto const &geometry : {spec{"sphere", {}}, spec{"cylinder", cylinder}, spec{"spheroid", spheroid}, spec{"ellipsoid", ellipsoid}}) {
+    SCOPED_TRACE(geometry.type);
+    auto const shape = mf::shape_registry<policy>().make(geometry);
+    mf::eshelby_polarisation<policy> const analytical(*shape);
+    auto direct = [&](double K, double G) {
+      tensor4 const compliance{tmech::inv(nm::isotropic_stiffness<double, 3>(K, G))};
+      return tensor4{tmech::dcontract(shape->eshelby(nm::poisson_ratio(K, G)), compliance)};
+    };
+    for (double K : {0.25, 3., 12.}) {
+      constexpr double G = 1.25, h = 1e-5;
+      tensor4 P, dK, dG;
+      analytical.evaluate(P, K, G, &dK, &dG);
+      EXPECT_LT(relative(P, direct(K, G)), 1e-12);
+      tensor4 const bulk{(direct(K + h, G) - direct(K - h, G)) / (2 * h)};
+      tensor4 const shear{(direct(K, G + h) - direct(K, G - h)) / (2 * h)};
+      EXPECT_LT(relative(dK, bulk), 1e-7);
+      EXPECT_LT(relative(dG, shear), 1e-7);
     }
+    tensor4 P;
+    EXPECT_THROW(analytical.evaluate(P, 1., 0.), nm::cutback_error);
+    EXPECT_THROW(analytical.evaluate(P, -4., 3.), nm::cutback_error);
+    analytical.evaluate(P, 3., -0.5);
+    auto const rule = shape->polarisation_rule({nm::polarisation::quadrature::legendre, 20, nm::polarisation::azimuth_mapping::balanced});
+    EXPECT_LT(relative(P, nm::polarisation::hill<double>(rule, nm::isotropic_stiffness<double, 3>(3., -0.5))), 1e-10);
   }
 }
 

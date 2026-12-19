@@ -122,7 +122,7 @@ The global composite and `mean_field_strain` both accept the same `self_consiste
 - Both methods start at Voigt on first use and seed later solves with the last converged effective stiffness, accounting for changes to the Voigt estimate. Both require ‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance`. The limit `max_iterations` counts residual evaluations, including the first. Failure raises a cutback and preserves the previous successful seed.
 - For a nonlinear local composite the inner SCS solve treats phase tangents as fixed. The outer material passes still update local strains, constitutive state and phase tangents until those agree.
 
-Shapes are `sphere`, `cylinder` (`direction`), `spheroid` (`aspect_ratio`, `direction`) and `ellipsoid` (`semi_axes`). Both methods use the same Hill quadrature. Earlier isotropised Picard kernels used closed-form Eshelby tensors. Existing isotropised decks now depend on quadrature accuracy and custom shapes must provide a polarisation rule.
+Shapes are `sphere`, `cylinder` (`direction`), `spheroid` (`aspect_ratio`, `direction`) and `ellipsoid` (`semi_axes`). The reference selects the polarisation strategy for both solvers. Custom shapes need a polarisation rule for anisotropic media. For isotropised media they only need the analytical fixed-shape Eshelby law described below.
 
 For implicit sensitivities in the enclosing graph, connect `self_consistent_residual` directly to a graph `system`. The [SCS derivation](scs-newton.md) and [JSON example](tensor-spaces.md#7-gradient-based-solution-of-the-self-consistent-scheme-scs) explain that configuration and its scaled absolute tolerance.
 
@@ -174,7 +174,7 @@ For implicit sensitivities in the enclosing graph, connect `self_consistent_resi
   narrow to resolve in floating point are rejected. Compare results at increasing quadrature orders to assess
   integration accuracy; the fixed point `tolerance` alone does not measure it.
 - `isotropised` projects the effective stiffness onto an isotropic reference ℂ₀ = iso(ℂ) and evaluates
-  Tᵣ = (I + ℙᵣ(ℂ₀) : (ℂᵣ − ℂ₀))⁻¹. Both methods reuse [integrated value coefficients](scs-newton.md#reusing-the-isotropic-quadrature) across iterations. Newton also caches the gradient coefficients.
+  Tᵣ = (I + ℙᵣ(ℂ₀) : (ℂᵣ − ℂ₀))⁻¹. Both methods use [analytical Eshelby coefficients](scs-newton.md#analytical-eshelby-polarisation). Newton differentiates with respect to the bulk and shear moduli. Angular quadrature settings have no effect on the isotropised result.
 
 Both give a major-symmetric tangent when all phases share one shape and orientation, and for continuous aligned
 fibres of equal Poisson's ratio both give the rule of mixtures along the fibres.
