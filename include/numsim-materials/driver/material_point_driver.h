@@ -2,6 +2,8 @@
 #define NUMSIM_MATERIALS_DRIVER_MATERIAL_POINT_DRIVER_H
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -13,12 +15,15 @@
 #include "numsim-materials/core/errors.h"
 #include "numsim-materials/driver/external_state_source.h"
 #include "numsim-materials/driver/load_control.h"
+#include "numsim-materials/driver/tangent_error.h"
 
 /// One material point under mixed strain/stress control: Newton on the free strain components.
 ///
 /// The history lives in the graph (engine-owned, see material_point): step() leaves the converged trial,
 /// accept() makes it the start of the next step and reject() returns to the accepted state. The accepted
-/// strain is the old value of the strain source.
+/// strain is the old value of the strain source. A throw from step() leaves the point failed: accept() throws,
+/// reject() recovers. Drivers on one context share its history: each evaluation rebinds the sources, but accept() or
+/// reject() of one moves the others too.
 namespace numsim::materials {
 
 template <typename Traits>
@@ -68,8 +73,9 @@ public:
         m_tolerance(m_parameters.template get<value_type>("tolerance")),
         m_max_iter(m_parameters.template get<int>("max_iter")),
         m_fd_step(m_parameters.template get<value_type>("fd_step")) {
-    if (m_max_iter < 0 || !(m_tolerance >= 0) || !(m_fd_step > 0))
-      throw fatal_error("material_point_driver: max_iter and tolerance must be >= 0, fd_step > 0");
+    if (m_max_iter < 0 || !(m_tolerance >= 0) || !std::isfinite(m_tolerance) || !(m_fd_step > 0) ||
+        !std::isfinite(m_fd_step))
+      throw fatal_error("material_point_driver: max_iter and finite tolerance must be >= 0, finite fd_step > 0");
     if (!text("time_source").empty())
       m_time = &m_point.template input<external_scalar_source<Traits>>(text("time_source"));
   }
@@ -91,7 +97,7 @@ public:
       // the step's own stress scale keeps a zero crossing of a hypoelastic stress convergible
       auto const scale{std::max({tmech::norm(res.stress), tmech::norm(tensor2{tmech::dcontract(P, stress)}),
                                  tmech::norm(res.tangent) * tmech::norm(tensor2{res.strain - start})})};
-      if (res.residuals.back() <= m_tolerance * scale) {
+      if (std::isfinite(scale) && res.residuals.back() <= m_tolerance * scale) {
         res.converged = true;
         break;
       }
@@ -109,18 +115,14 @@ public:
   /// Back to the accepted state.
   void reject() { m_point.reset(); }
 
-  /// Relative error of the tangent of the trial `res` against central differences, before accept(). The trial
-  /// is evaluated again afterwards, so accepting it is unaffected.
+  /// Error of the tangent of the trial `res` against central differences, relative to the differences, before accept().
+  /// Absolute error at zero stress and zero reference tangent. Restore the trial after a perturbation throws.
   value_type tangent_error(step_result const &res) {
-    tensor4 fd;
-    for (auto const &E : materials::symmetric_basis<value_type>()) {
-      evaluate(tensor2{res.strain + m_fd_step * E}, res.time, res.dt);
-      tensor2 const plus{m_stress};
-      evaluate(tensor2{res.strain - m_fd_step * E}, res.time, res.dt);
-      fd += tmech::otimes(tensor2{(plus - m_stress) / (2 * m_fd_step)}, E);
-    }
-    evaluate(res.strain, res.time, res.dt);
-    return tmech::norm(tensor4{fd - res.tangent}) / tmech::norm(res.tangent);
+    return detail::tangent_error(res.strain, res.stress, res.tangent, m_fd_step, materials::symmetric_basis<value_type>(),
+                                 [&](tensor2 const &x) -> tensor2 const & {
+                                   evaluate(x, res.time, res.dt);
+                                   return m_stress;
+                                 });
   }
 
   [[nodiscard]] tensor2 const &accepted_strain() const noexcept { return m_strain.strain().old_value(); }
