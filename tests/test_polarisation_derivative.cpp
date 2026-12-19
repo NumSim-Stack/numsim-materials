@@ -2,6 +2,8 @@
 #include "numsim-materials/core/polarisation.h"
 #include "numsim-materials/core/elastic_constants.h"
 #include "numsim-materials/core/tensor_space.h"
+#include "numsim-materials/mean_field/isotropic_hill_gradient.h"
+#include <memory>
 #include "test_support.h"
 namespace {
 namespace nm = numsim::materials;
@@ -28,6 +30,24 @@ TEST(PolarisationDerivative, MatchesActualDiscreteRule) {
     tensor4 fd =
         (nm::polarisation::hill<double>(rule, tensor4{C + h * H}) - nm::polarisation::hill<double>(rule, tensor4{C - h * H})) / (2 * h);
     EXPECT_LT(tmech::norm(tensor4{fd - expected}), 1e-9) << col;
+  }
+}
+
+TEST(PolarisationDerivative, IsotropicMomentsPreserveEveryMediumPartial) {
+  using gradient = tmech::tensor<double, 3, 8>;
+  using moments = nm::mean_field::isotropic_hill_gradient<double>;
+  auto const rotation = tmech::tensor<double, 3, 2>{tmech::eye<double, 3, 2>()};
+  auto expected = std::make_unique<gradient>();
+  auto actual = std::make_unique<gradient>();
+  for (auto const &rule : {nm::polarisation::lebedev<double>({1, 2, 4}, rotation, 41),
+                           nm::polarisation::legendre<double>({1, 1, 1}, rotation, 6)}) {
+    auto const cache = std::make_unique<moments>(rule);
+    for (double shear : {1., 0.125, 10., -0.5}) {
+      auto const C = nm::isotropic_stiffness<double, 3>(3., shear);
+      nm::polarisation::hill_derivative_into<double>(rule, C, *expected);
+      cache->evaluate(*actual, shear, C(0, 0, 0, 0));
+      EXPECT_LT(relative(*actual, *expected), 1e-12);
+    }
   }
 }
 

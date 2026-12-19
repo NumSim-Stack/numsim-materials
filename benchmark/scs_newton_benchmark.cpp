@@ -23,4 +23,21 @@ void scs_newton(benchmark::State &state) {
   state.counters["C1111"] = m.stiffness()(0, 0, 0, 0);
 }
 BENCHMARK(scs_newton)->ArgsProduct({{0, 1}, {0, 1}})->ArgNames({"isotropised", "sensitivity"})->Unit(benchmark::kMillisecond);
+
+// Include the first derivative request and any geometry setup it triggers.
+void scs_first_newton(benchmark::State &state) {
+  scs_study::sample const sample{state.range(0) ? "isotropised" : "anisotropic"};
+  for (auto _ : state) {
+    state.PauseTiming();
+    {
+      scs_study::model m(sample, "newton");
+      state.ResumeTiming();
+      m.ctx.update();
+      benchmark::ClobberMemory();
+      state.PauseTiming();
+    }
+    state.ResumeTiming();
+  }
+}
+BENCHMARK(scs_first_newton)->Arg(0)->Arg(1)->ArgName("isotropised")->Unit(benchmark::kMillisecond);
 } // namespace

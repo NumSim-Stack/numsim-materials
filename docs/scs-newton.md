@@ -161,6 +161,17 @@ This formula does not assume major symmetry. [`hill_with_derivative`](../include
 
 Both reference choices in `self_consistent_residual` use this quadrature. The legacy Picard kernel's isotropised branch instead uses analytical Eshelby tensors; see [the Eshelby-chain derivative](tensor-spaces.md#75-isotropised-reference-medium). Agreement between those two evaluations is subject to quadrature accuracy.
 
+### Reusing the isotropic quadrature
+
+The SCS graph computes the Hill values first. It fills the gradient only when the Newton step or a sensitivity needs it. At an isotropic reference, let $n$ be the unit direction, $Q=n\otimes n$, $a=1/\mu$ and $b=1/(K+4\mu/3)$. The inverse acoustic tensor for $n$ is $a(I-Q)+bQ$. Write $\Gamma=aA+bL$, with $A=V_n^*(I-Q)V_n$ and $L=V_n^*QV_n$. Then
+
+$$
+DP[H] = -\sum_q w_q \left(a^2 A_q:H:A_q
+ + ab (A_q:H:L_q + L_q:H:A_q) + b^2 L_q:H:L_q\right).
+$$
+
+[The cache](../include/numsim-materials/mean_field/isotropic_hill_gradient.h) integrates the coefficients of $a^2$, $ab$ and $b^2$ once per distinct rule. Only the two moduli change between iterates. Keeping all three rank-eight tensors preserves the full local partial for arbitrary minor-symmetric $H$, including perturbations outside the isotropic subspace. At double precision this uses 157,464 bytes per distinct rule on first demand. The value integral retains its acoustic checks. Near a singular acoustic tensor the gradient also uses direct quadrature.
+
 ## 5. Complete SCS Jacobian
 
 Keep $C_r$ and $c_r$ fixed and perturb $C$ by $H$. The full directional calculation is

@@ -18,7 +18,7 @@ At the converged correction $U$, the study prescribes $U + h H_j$ and $U - h H_j
 
 ![Relative errors initially fall quadratically with step size and then rise as roundoff dominates.](gradient.svg)
 
-At $h = 10^{-5}$ the residual Jacobian agrees to within 8 × 10⁻¹¹ in relative norm. The heatmaps compare all 1,296 entries. Rows are residual coordinates and columns are correction coordinates in the [graph basis](../tensor-spaces.md). The first two panels of each row share a signed scale. The absolute-error panels use a logarithmic scale with a display floor of 10⁻¹⁴.
+At $h = 10^{-5}$ the residual Jacobian agrees to within 8.1 × 10⁻¹¹ in relative norm. The heatmaps compare all 1,296 entries. Rows are residual coordinates and columns are correction coordinates in the [graph basis](../tensor-spaces.md). The first two panels of each row share a signed scale. The absolute-error panels use a logarithmic scale with a display floor of 10⁻¹⁴.
 
 ![Analytical and central-difference Jacobians and their absolute differences for each reference.](jacobian.svg)
 
@@ -34,7 +34,7 @@ For the derivative along the physical fraction constraint, the graph subtracts t
 
 ## Solver cost and shape dependence
 
-The curves show median wall time over five solves after one warm-up. Shading spans the observed minimum and maximum. Each timed update starts again at Voigt and excludes graph construction, trace recording and post-solve sensitivities. These Linux GCC 14 measurements used `-O2` on a shared machine. The wide ranges make small differences between adjacent contrasts unreliable. Timing never determines pass or failure.
+The curves show median wall time over five solves after one warm-up. Shading spans the observed minimum and maximum. Each timed update starts again at Voigt and excludes graph construction, trace recording and post-solve sensitivities. These Linux GCC 14 measurements used `-O3` on a shared machine. The warm-up includes construction of the isotropised gradient cache. Small differences between adjacent contrasts may reflect timing noise. Timing never determines pass or failure.
 
 ![Wall time per solve versus stiffness contrast for Newton and Picard.](runtime.svg)
 
@@ -47,8 +47,8 @@ The aspect ratio is the semi-axis along x₁ divided by the transverse semi-axis
 | Relative Frobenius error | Anisotropic | Isotropised | Limit |
 | --- | ---: | ---: | ---: |
 | Newton vs Picard stiffness, maximum over baseline, contrast and shape cases | 1.32e-11 | 1.53e-11 | 1e-8 |
-| Residual Jacobian at h = 1e-5 | 7.99e-11 | 5.83e-11 | 1e-7 |
-| Inclusion Hill gradient at h = 1e-5 | 3.13e-10 | 6.53e-10 | 1e-7 |
+| Residual Jacobian at h = 1e-5 | 8.09e-11 | 6.59e-11 | 1e-7 |
+| Inclusion Hill gradient at h = 1e-5 | 3.10e-10 | 6.41e-10 | 1e-7 |
 | Implicit fraction sensitivity, maximum over 12 fractions | 2.43e-8 | 2.16e-8 | 1e-6 |
 
 The comparisons establish consistency of the sampled discrete equations. They do not establish global convergence or bound the quadrature error against the continuum solution.
