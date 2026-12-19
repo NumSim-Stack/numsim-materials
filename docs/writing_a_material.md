@@ -63,6 +63,39 @@ private:
 
 Outputs created with `add_output` and `add_history_output` have no callback yet.
 
+A tensor's rank comes from its C++ type. Declare its symmetry separately when producing the output:
+
+```cpp
+base::output_symmetry(m_tangent, tensor_symmetry::minor_major);
+```
+
+The choices for rank four are `none`, `minor` (symmetry within both index pairs), `major` (exchange of the pairs),
+and `minor_major`. They have 81, 36, 45, and 21 independent components in 3D (16, 9, 10, and 6 in 2D).
+Rank two accepts `none` or `minor` (ordinary matrix symmetry). Existing outputs default to `minor`;
+`unsymmetric_output(output)` remains shorthand for `output_symmetry(output, tensor_symmetry::none)`.
+
+The graph uses this declaration for derivative identities, system coordinates, and partial checking.
+`check_partials()` checks the declared symmetry and perturbs only directions in the read's tensor space.
+The producer declares symmetry once; readers inherit it through the property connection.
+For a 3D history without an explicit codec, declaring `none` or `major` selects full spatial storage to preserve
+all entries. Explicit history codecs remain authoritative; choose one that can represent the declared space.
+
+Graph `system` unknowns accept separate rank and symmetry in JSON:
+
+```json
+{"name": "C", "rank": 4, "symmetry": "minor_major", "seed": "history"}
+```
+
+For scalars use `"rank": 0, "symmetry": "none"`. Legacy `kind` values `scalar`, `sym_tensor`, and `sym_tensor4`
+remain accepted; the tensor kinds mean minor symmetry. Do not combine `kind` with `rank` or `symmetry`.
+The residual producer must declare a compatible space; the system rejects unequal numbers of unknown and residual
+components at `finalize()`. Analytical Newton needs a rank-eight partial for a rank-four residual with respect to a
+rank-four unknown. `newton_fd` forms its Jacobian by differences along admissible directions.
+
+The solve uses orthonormal coordinates derived from the declared spaces. Major symmetry of an unknown restricts
+its admissible updates; it does not imply a symmetric Newton Jacobian. The Jacobian uses a general LU solve.
+See [Tensor spaces in the property graph](tensor-spaces.md) for the mathematical formulation and implementation details.
+
 ## 2. One callback per computation, with its reads
 
 ```cpp
@@ -75,6 +108,11 @@ Outputs created with `add_output` and `add_history_output` have no callback yet.
 - references;
 - pointers (a null pointer is skipped);
 - ranges of pointers.
+
+An indexed computation may instead bind a callable, for example
+`add_callback([this, r] { compute_phase(r); }, *outputs[r]).reads(*inputs[r])`.
+Capture an index by value; captured references must remain valid for the lifetime of the material's
+properties. Separate callbacks let each phase declare only its own local dependencies.
 
 The handle then declares what the callback reads besides its parameters:
 

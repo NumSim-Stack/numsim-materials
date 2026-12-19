@@ -44,8 +44,8 @@ include(cmake/numsim_bootstrap.cmake)
 include(NumSimDependency)
 include(NumSimWarnings)
 
-set(NUMSIM_MATERIALS_NUMSIM_CORE_TAG "v1.0.0" CACHE STRING
-    "numsim-core version (tag or commit) to fetch")
+set(NUMSIM_MATERIALS_NUMSIM_CORE_TAG "v1.2.1" CACHE STRING
+    "numsim-core version (tag or commit) to fetch; v1.1.0+ names the missing parameters in accept()'s exception")
 set(NUMSIM_MATERIALS_TMECH_TAG "f8c8000d21d7f01d05c91b7562bc1b2fa29c34d8" CACHE STRING
     "tmech version (tag or commit) to fetch; tmech master after #43 (isotropic tensor functions of a functor object)")
 
@@ -57,6 +57,16 @@ numsim_dependency(numsim-core
   FIND_PACKAGE_ARGS CONFIG
   OPTIONS NUMSIM_CORE_BUILD_TESTS=OFF NUMSIM_CORE_BUILD_EXAMPLES=OFF
           NUMSIM_CORE_INSTALL=${NUMSIM_MATERIALS_INSTALL})
+# The tag is cached: a build dir configured before a bump keeps fetching the old core.
+set(_nm_core_version "${numsim-core_VERSION}")
+if(NOT _nm_core_version AND EXISTS "${numsim-core_SOURCE_DIR}/project-meta-info.in")
+  file(STRINGS "${numsim-core_SOURCE_DIR}/project-meta-info.in" _nm_core_version REGEX "project_version")
+  string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" _nm_core_version "${_nm_core_version}")
+endif()
+if(_nm_core_version AND _nm_core_version VERSION_LESS 1.1.0)
+  message(WARNING "numsim-core ${_nm_core_version} predates v1.1.0: the JSON path's exception does not name the "
+                  "missing parameters. Reconfigure with -DNUMSIM_MATERIALS_NUMSIM_CORE_TAG=v1.2.1 (the pin).")
+endif()
 
 numsim_dependency(tmech
   TARGET tmech::tmech
@@ -119,6 +129,8 @@ target_include_directories(${PROJECT_NAME}
 )
 
 target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_23)
+# MSVC: the tensor templates exceed the default number of sections per object file.
+target_compile_options(${PROJECT_NAME} INTERFACE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 # one value for every translation unit using the target: the checks change inline function bodies
 if(NUMSIM_MATERIALS_DEBUG_CHECKS STREQUAL "AUTO")
   target_compile_definitions(${PROJECT_NAME} INTERFACE
@@ -128,8 +140,27 @@ elseif(NUMSIM_MATERIALS_DEBUG_CHECKS)
 else()
   target_compile_definitions(${PROJECT_NAME} INTERFACE NUMSIM_MATERIALS_DEBUG_CHECKS=0)
 endif()
+# The versions the plugin stamp compares. numsim-core has no version header, so its number comes from here: the
+# version found, else a numeric tag ("v1.2.1"); a commit has no number and reads "unknown", which a number never
+# matches wrongly. tmech's version is read from its headers when the stamp is compiled.
+set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "${_nm_core_version}")
+if(NOT NUMSIM_MATERIALS_CORE_VERSION_TEXT AND NUMSIM_MATERIALS_NUMSIM_CORE_TAG MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)$")
+  set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "${CMAKE_MATCH_1}")
+endif()
+if(NOT NUMSIM_MATERIALS_CORE_VERSION_TEXT)
+  set(NUMSIM_MATERIALS_CORE_VERSION_TEXT "unknown")
+endif()
+configure_file(include/numsim-materials/version.h.in
+               "${CMAKE_CURRENT_BINARY_DIR}/generated/numsim-materials/version.h" @ONLY)
+target_include_directories(${PROJECT_NAME} INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>)
+
+include(cmake/NumSimMaterialsCompiler.cmake)
+numsim_materials_apply_compiler_options(${PROJECT_NAME})
+
 target_link_libraries(${PROJECT_NAME} INTERFACE
-  numsim-core::numsim-core tmech::tmech nlohmann_json::nlohmann_json)
+  numsim-core::numsim-core tmech::tmech nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+include(cmake/NumSimMaterialsPlugin.cmake)
 set(NUMSIM_MATERIALS_EXPORTED_DEPS numsim-core tmech nlohmann_json)
 if(TARGET Boost::headers)
   target_link_libraries(${PROJECT_NAME} INTERFACE Boost::headers)
@@ -169,6 +200,7 @@ if(NUMSIM_MATERIALS_INSTALL)
 install(
   DIRECTORY include/numsim-materials
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+  PATTERN "*.in" EXCLUDE
 )
 
 install(TARGETS ${PROJECT_NAME}
@@ -191,6 +223,16 @@ configure_package_config_file(
 install(
   FILES "${CMAKE_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
         "${CMAKE_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
+  DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/cmake
+)
+
+install(
+  FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/numsim-materials/version.h"
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/numsim-materials
+)
+
+install(
+  FILES cmake/NumSimMaterialsPlugin.cmake cmake/NumSimMaterialsCompiler.cmake cmake/numsim-materials-plugin.dynlist
   DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/cmake
 )
 

@@ -39,6 +39,7 @@
 #include "numsim-materials/materials/mean_field_composite_local_linear.h"
 #include "numsim-materials/materials/mean_field_composite_local_nonlinear.h"
 #include "numsim-materials/materials/mean_field_composite_global.h"
+#include "numsim-materials/materials/self_consistent_residual.h"
 #include "numsim-materials/materials/short_fibre_composite.h"
 #include "numsim-materials/materials/incremental_linear_elasticity.h"
 #include "numsim-materials/materials/thermal_eigenstrain.h"
@@ -128,6 +129,7 @@ void register_default_materials() {
     factory.template register_type<depolarisation_cylinder<Traits>>("depolarisation_cylinder");
     factory.template register_type<depolarisation_spheroid<Traits>>("depolarisation_spheroid");
     factory.template register_type<depolarisation_ellipsoid<Traits>>("depolarisation_ellipsoid");
+    factory.template register_type<self_consistent_residual<Traits>>("self_consistent_residual");
     factory.template register_type<mean_field_composite_global<Traits>>("mean_field_composite_global");
     factory.template register_type<mean_field_strain<Traits>>("mean_field_strain");
     factory.template register_type<short_fibre_composite<Traits>>("short_fibre_composite");

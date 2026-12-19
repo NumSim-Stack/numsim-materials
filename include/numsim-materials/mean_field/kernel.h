@@ -54,6 +54,8 @@ protected:
     check.check_parameter(m_parameters);
   }
 
+  [[nodiscard]] parameter_handler const& settings() const noexcept { return m_parameters; }
+
   template <typename U>
   [[nodiscard]] U const &get(std::string const &key) const {
     return m_parameters.template get<U>(key);

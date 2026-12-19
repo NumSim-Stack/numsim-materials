@@ -1,6 +1,7 @@
 #ifndef NUMSIM_MATERIALS_CORE_DERIVATIVES_H
 #define NUMSIM_MATERIALS_CORE_DERIVATIVES_H
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <utility>
 #include <vector>
 #include <tmech/tmech.h>
+#include "numsim-materials/core/tensor_space.h"
 #include "numsim-materials/core/history_property.h"
 #include "numsim-materials/core/input_types.h"
 #include "numsim-materials/core/property.h"
@@ -23,7 +25,8 @@
 ///
 /// Every index pair maps to one Mandel component with the weight sqrt(2) off the diagonal, the layout of
 /// solvers/unknown_layout.h. The weights make A : B = mandel(A) . mandel(B), so the chain rule over any
-/// middle quantity (scalar, tensor2, tensor4) is a plain matrix product of the packed blocks.
+/// middle quantity (scalar, tensor2, tensor4) is a plain matrix product of the packed blocks. The index pairs of
+/// a value declared unsymmetric_output() keep their Dim^2 entries instead (pack_layout(), #234).
 namespace numsim::materials::derivatives {
 
 /// Rank of a value the graph differentiates: 0 for a scalar.
@@ -55,7 +58,8 @@ struct value_of<input_history<T, Tr>> {
 template <typename A>
 using value_of_t = typename value_of<A>::type;
 
-/// A value with a derivative: a scalar, or a symmetric tensor of rank 2 or 4 (minor symmetric).
+/// A value with a derivative: a scalar or a tensor of rank 2 or 4. The type does not tell a symmetric tensor (minor
+/// symmetric for rank 4) from an unsymmetric one, as F: its producer declares the latter (unsymmetric_output()).
 template <typename V, typename T, std::size_t Dim>
 concept node_value = std::is_same_v<V, T> || std::is_same_v<V, tmech::tensor<T, Dim, 2>> ||
                      std::is_same_v<V, tmech::tensor<T, Dim, 4>>;
@@ -123,6 +127,86 @@ constexpr std::size_t power(std::size_t base, std::size_t exponent) {
   return p;
 }
 } // namespace detail
+
+/// Entries of a value of rank `rank` in full notation.
+template <std::size_t Dim>
+constexpr std::size_t full_size(std::size_t rank) {
+  return detail::power(Dim, rank);
+}
+
+/// Components of a value of rank `rank`: Mandel ones, or its full_size() when it is unsymmetric (`full`).
+template <std::size_t Dim>
+constexpr std::size_t width(std::size_t rank, bool full) {
+  return full ? full_size<Dim>(rank) : width<Dim>(rank);
+}
+
+/// pack_data() of a tensor of rank `rank` split at `out_rank`, but the output's index pairs (`full_out`) or the
+/// read's (`full_in`) keep their entries, (i, j) at i Dim + j: the layout of a partial of an unsymmetric value.
+/// Not table driven: used by the partial check and, on the update path, by the fold of an unsymmetric seed through a
+/// residual system (property_engine pack_seed_block / unpack_seed_columns).
+template <std::size_t Dim, typename T>
+void pack_layout(T const* data, std::size_t rank, std::size_t out_rank, bool full_out, bool full_in, T* block) {
+  constexpr auto pair{detail::pairs<Dim>()};
+  auto const n{rank / 2};
+  auto const full{[&](std::size_t p) { return 2 * p < out_rank ? full_out : full_in; }};
+  auto const rows{width<Dim>(out_rank, full_out)}, cols{width<Dim>(rank - out_rank, full_in)};
+  for (std::size_t q{0}; q < rows * cols; ++q) {
+    std::array<std::size_t, 4> m{}; // the component of each index pair, the first pair slowest
+    std::size_t r{q % rows}, c{q / rows};
+    for (std::size_t p{n}; p-- > 0;) {
+      auto& rest{2 * p < out_rank ? r : c};
+      auto const w{full(p) ? Dim * Dim : pair_width<Dim>};
+      m[p] = rest % w;
+      rest /= w;
+    }
+    T sum{0};
+    for (std::size_t swaps{0}; swaps < (std::size_t{1} << n); ++swaps) {
+      std::size_t flat{0};
+      T weight{1};
+      bool counted{true};
+      for (std::size_t p{0}; p < n && counted; ++p) {
+        bool const flip{((swaps >> p) & 1) != 0};
+        std::size_t i{full(p) ? m[p] / Dim : pair[m[p]][0]}, j{full(p) ? m[p] % Dim : pair[m[p]][1]};
+        counted = !flip || (!full(p) && i != j); // a full or diagonal pair has one entry
+        if (!full(p) && i != j)
+          weight *= std::numbers::sqrt2_v<T> / 2;
+        if (flip)
+          std::swap(i, j);
+        flat = (flat * Dim + i) * Dim + j;
+      }
+      if (counted)
+        sum += weight * data[flat];
+    }
+    block[q] = sum;
+  }
+}
+
+/// The inverse of pack_layout(); a symmetric index pair comes back as its symmetric part.
+template <std::size_t Dim, typename T>
+void unpack_layout(T const* block, std::size_t rank, std::size_t out_rank, bool full_out, bool full_in, T* data) {
+  auto const n{rank / 2};
+  auto const full{[&](std::size_t p) { return 2 * p < out_rank ? full_out : full_in; }};
+  auto const rows{width<Dim>(out_rank, full_out)};
+  for (std::size_t flat{0}; flat < full_size<Dim>(rank); ++flat) {
+    std::size_t r{0}, c{0}, rest{flat};
+    std::array<std::size_t, 8> idx{};
+    for (std::size_t k{rank}; k-- > 0; rest /= Dim)
+      idx[k] = rest % Dim;
+    T weight{1};
+    for (std::size_t p{0}; p < n; ++p) {
+      auto const i{idx[2 * p]}, j{idx[2 * p + 1]};
+      auto& at{2 * p < out_rank ? r : c};
+      if (full(p)) {
+        at = at * Dim * Dim + i * Dim + j;
+      } else {
+        at = at * pair_width<Dim> + detail::component<Dim>(i, j);
+        if (i != j)
+          weight *= std::numbers::sqrt2_v<T>;
+      }
+    }
+    data[flat] = block[r + c * rows] / weight;
+  }
+}
 
 namespace detail {
 /// Index tables of pack() and unpack() for a tensor of rank `Rank` split at `OutRank`, over its contiguous storage
@@ -283,7 +367,7 @@ void unpack_data(T const* block, T* data) {
 }
 
 namespace detail {
-/// f.template operator()<OutRank, InRank>() for a system row of rank 0 or 2 and a column of rank 0, 2 or 4.
+/// f.template operator()<OutRank, InRank>() for a system row and column of rank 0, 2 or 4.
 template <typename F>
 void with_ranks(std::size_t out_rank, std::size_t in_rank, F&& f) {
   auto const in{[&]<std::size_t A>() {
@@ -297,7 +381,8 @@ void with_ranks(std::size_t out_rank, std::size_t in_rank, F&& f) {
   switch (out_rank) {
   case 0: in.template operator()<0>(); return;
   case 2: in.template operator()<2>(); return;
-  default: throw std::logic_error("derivatives: a system row has rank 0 or 2, not " + std::to_string(out_rank));
+  case 4: in.template operator()<4>(); return;
+  default: throw std::logic_error("derivatives: a system row has rank 0, 2 or 4, not " + std::to_string(out_rank));
   }
 }
 } // namespace detail
@@ -312,12 +397,6 @@ void pack_full(std::size_t out_rank, std::size_t in_rank, T const* data, T* bloc
 template <std::size_t Dim, typename T>
 void unpack_full(std::size_t out_rank, std::size_t in_rank, T const* block, T* data) {
   detail::with_ranks(out_rank, in_rank, [&]<std::size_t A, std::size_t B>() { unpack_data<Dim, A + B, A>(block, data); });
-}
-
-/// Entries of a value of rank `rank` in full notation.
-template <std::size_t Dim>
-constexpr std::size_t full_size(std::size_t rank) {
-  return detail::power(Dim, rank);
 }
 
 /// The value of `source` as V: a property's value or a history property's new value.
@@ -346,35 +425,65 @@ std::optional<std::size_t> property_rank(property_base const& prop) {
   return std::nullopt;
 }
 
-/// A read the check perturbs one Mandel component at a time: its value is held by a property, given as `source`.
+/// A read the check perturbs one component at a time: a Mandel one, or an entry of a read declared unsymmetric
+/// (`full`); its value is held by a property, given as `source`.
 template <typename T>
 class read_probe {
 public:
   virtual ~read_probe() = default;
-  /// Mandel components of the read.
-  virtual std::size_t width() const noexcept = 0;
-  /// Mandel component k of the read's value, held by `source`.
-  virtual T read_component(property_base& source, std::size_t k) const = 0;
-  /// Adds h to Mandel component k of the read's value; the returned function restores the value.
-  virtual std::function<void()> perturb(property_base& source, std::size_t k, T h) const = 0;
+  template <std::size_t Dim>
+  std::size_t width(tensor_space<T, Dim> const& space) const { return space.width(); }
+  template <std::size_t Dim>
+  T read_component(property_base& source, std::size_t k, tensor_space<T, Dim> const& space) const {
+    std::vector<T> full(space.size()), packed(space.width());
+    for (std::size_t i{0}; i < full.size(); ++i) full[i] = read_component(source, i, true);
+    space.pack(full.data(), packed.data());
+    return packed[k];
+  }
+  template <std::size_t Dim>
+  std::function<void()> perturb(property_base& source, std::size_t k, T h, tensor_space<T, Dim> const& space) const {
+    std::vector<T> packed(space.width()), full(space.size());
+    packed[k] = h;
+    space.unpack(packed.data(), full.data());
+    auto restore{perturb(source, 0, T{}, true)};
+    try {
+      for (std::size_t i{0}; i < full.size(); ++i) if (full[i] != T{}) (void)perturb(source, i, full[i], true);
+    } catch (...) { restore(); throw; }
+    return restore;
+  }
+
+  /// Components of the read.
+  virtual std::size_t width(bool full) const noexcept = 0;
+  /// Component k of the read's value, held by `source`.
+  virtual T read_component(property_base& source, std::size_t k, bool full) const = 0;
+  /// Adds h to component k of the read's value; the returned function restores the value.
+  virtual std::function<void()> perturb(property_base& source, std::size_t k, T h, bool full) const = 0;
 };
 
 template <typename T, std::size_t Dim, typename V>
 class typed_read : public read_probe<T> {
 public:
-  std::size_t width() const noexcept override { return derivatives::width<Dim>(rank_of<V>()); }
+  std::size_t width(bool full) const noexcept override { return derivatives::width<Dim>(rank_of<V>(), full); }
 
-  T read_component(property_base& source, std::size_t k) const override {
-    std::array<T, derivatives::width<Dim>(rank_of<V>())> packed{};
-    derivatives::pack<Dim, rank_of<V>()>(value_in<V>(source), packed.data());
-    return packed[k];
+  T read_component(property_base& source, std::size_t k, bool full) const override {
+    if constexpr (std::is_arithmetic_v<V>) {
+      return value_in<V>(source);
+    } else {
+      if (full)
+        return value_in<V>(source).raw_data()[k];
+      std::array<T, derivatives::width<Dim>(rank_of<V>())> packed{};
+      derivatives::pack<Dim, rank_of<V>()>(value_in<V>(source), packed.data());
+      return packed[k];
+    }
   }
 
-  std::function<void()> perturb(property_base& source, std::size_t k, T h) const override {
+  std::function<void()> perturb(property_base& source, std::size_t k, T h, bool full) const override {
     auto& v{value_in<V>(source)};
     std::function<void()> restore{[&v, old = v] { v = old; }};
     if constexpr (std::is_arithmetic_v<V>) {
       v += h;
+    } else if (full) {
+      v.raw_data()[k] += h;
     } else {
       std::array<T, derivatives::width<Dim>(rank_of<V>())> unit{};
       unit[k] = h;
@@ -398,33 +507,65 @@ enum reader : std::uint8_t { derivative_reader = 1, jacobian_reader = 2, every_r
 template <typename T>
 class partial_block : public read_probe<T> {
 public:
-  partial_block(std::size_t out_rank, std::size_t in_rank, std::size_t rows, std::size_t cols) noexcept
-      : m_out_rank(out_rank), m_in_rank(in_rank), m_rows(rows), m_cols(cols) {}
+  partial_block(std::size_t out_rank, std::size_t in_rank, std::size_t rows, std::size_t cols, std::size_t full_rows,
+                std::size_t full_cols) noexcept
+      : m_out_rank(out_rank), m_in_rank(in_rank), m_rows(rows), m_cols(cols), m_full_rows(full_rows), m_full_cols(full_cols) {}
   partial_block(partial_block const&) = delete;
   partial_block& operator=(partial_block const&) = delete;
 
   std::size_t out_rank() const noexcept { return m_out_rank; }
   std::size_t in_rank() const noexcept { return m_in_rank; }
-  std::size_t rows() const noexcept { return m_rows; }
-  std::size_t cols() const noexcept { return m_cols; }
+  /// Components of the output and of the read: Mandel ones, all entries for an unsymmetric value (`full`).
+  std::size_t rows(bool full = false) const noexcept { return full ? m_full_rows : m_rows; }
+  std::size_t cols(bool full = false) const noexcept { return full ? m_full_cols : m_cols; }
   /// The partial as its tmech value: the plans read it here.
   virtual void const* object() const noexcept = 0;
-  std::size_t width() const noexcept override { return m_cols; }
-  /// The partial as a rows() x cols() column-major Mandel block.
-  virtual void pack(T* block) const = 0;
-  /// The output's value, rows() Mandel components.
-  virtual void pack_output(T* value) const = 0;
+  virtual T const* data() const noexcept = 0;
+  template <std::size_t Dim>
+  std::size_t rows(tensor_space<T, Dim> const& space) const { return space.width(); }
+  template <std::size_t Dim>
+  std::size_t cols(tensor_space<T, Dim> const& space) const { return space.width(); }
+  template <std::size_t Dim>
+  void pack(T* packed, tensor_space<T, Dim> const& out, tensor_space<T, Dim> const& in) const {
+    out.pack_derivative(in, data(), packed);
+  }
+  template <std::size_t Dim>
+  void pack_output(T* packed, tensor_space<T, Dim> const& out) const {
+    std::vector<T> full(out.size());
+    pack_output(full.data(), true);
+    out.pack(full.data(), packed);
+  }
+  template <std::size_t Dim>
+  T asymmetry(tensor_space<T, Dim> const& out, tensor_space<T, Dim> const& in) const {
+    std::vector<T> packed(out.width() * in.width()), projected(out.size() * in.size());
+    out.pack_derivative(in, data(), packed.data());
+    out.unpack_derivative(in, packed.data(), projected.data());
+    T error{}, norm{};
+    for (std::size_t i{0}; i < projected.size(); ++i) {
+      error += (data()[i] - projected[i]) * (data()[i] - projected[i]);
+      norm += data()[i] * data()[i];
+    }
+    return norm > T{} ? std::sqrt(error / norm) : T{};
+  }
+
+  /// The partial as a rows(full_out) x cols(full_in) column-major block (pack_layout()).
+  virtual void pack(T* block, bool full_out, bool full_in) const = 0;
+  /// The partial of two symmetric values as a rows() x cols() column-major Mandel block.
+  void pack(T* block) const { pack(block, false, false); }
+  /// The output's value, rows(full) components.
+  virtual void pack_output(T* value, bool full) const = 0;
   /// The value of a scalar by scalar partial, else null.
   virtual T const* scalar() const noexcept { return nullptr; }
-  /// |P - sym(P)| / |P| over every index pair: plans use partials as written, so they must be minor-symmetric.
-  virtual T asymmetry() const = 0;
+  /// |P - sym(P)| / |P|, symmetrising the index pairs of the symmetric values only: plans use partials as written,
+  /// so those must be minor-symmetric.
+  virtual T asymmetry(bool full_out, bool full_in) const = 0;
 
   /// The readers (reader bits) of the block.
   std::uint8_t readers() const noexcept { return m_readers; }
   void add_readers(std::uint8_t readers) noexcept { m_readers |= readers; }
 
 private:
-  std::size_t m_out_rank, m_in_rank, m_rows, m_cols;
+  std::size_t m_out_rank, m_in_rank, m_rows, m_cols, m_full_rows, m_full_cols;
   std::uint8_t m_readers{0};
 };
 
@@ -436,23 +577,40 @@ public:
   static constexpr std::size_t out_rank{rank_of<output_value>()};
 
   explicit typed_partial(Out const& output)
-      : partial_block<T>{out_rank, rank_of<read_value>(), derivatives::width<Dim>(out_rank), derivatives::width<Dim>(rank_of<read_value>())},
+      : partial_block<T>{out_rank,
+                         rank_of<read_value>(),
+                         derivatives::width<Dim>(out_rank),
+                         derivatives::width<Dim>(rank_of<read_value>()),
+                         full_size<Dim>(out_rank),
+                         full_size<Dim>(rank_of<read_value>())},
         m_output(output) {}
 
   partial_t<output_value, read_value, T, Dim> value{};
 
-  void pack(T* block) const override { derivatives::pack<Dim, out_rank>(value, block); }
+  T const* data() const noexcept override {
+    if constexpr (std::is_arithmetic_v<decltype(value)>) return &value;
+    else return value.raw_data();
+  }
+  using partial_block<T>::pack;
+  void pack(T* block, bool full_out, bool full_in) const override {
+    if constexpr (std::is_arithmetic_v<decltype(value)>)
+      *block = value;
+    else if (full_out || full_in)
+      pack_layout<Dim>(value.raw_data(), value.rank(), out_rank, full_out, full_in, block);
+    else
+      derivatives::pack<Dim, out_rank>(value, block);
+  }
 
   void const* object() const noexcept override { return &value; }
 
-  T asymmetry() const override {
+  T asymmetry(bool full_out, bool full_in) const override {
     if constexpr (std::is_arithmetic_v<decltype(value)>) {
       return T{0};
     } else {
-      std::vector<T> block(this->rows() * this->cols());
-      pack(block.data());
+      std::vector<T> block(this->rows(full_out) * this->cols(full_in));
+      pack(block.data(), full_out, full_in);
       auto symmetric{std::make_unique<std::remove_cvref_t<decltype(value)>>()};
-      derivatives::unpack<Dim, out_rank>(block.data(), *symmetric);
+      unpack_layout<Dim>(block.data(), value.rank(), out_rank, full_out, full_in, symmetric->raw_data());
       T const size{tmech::norm(value)};
       return size > T{0} ? tmech::norm(value - *symmetric) / size : T{0};
     }
@@ -465,16 +623,28 @@ public:
       return nullptr;
   }
 
-  void pack_output(T* out) const override {
-    if constexpr (requires(Out const& o) { o.new_value(); })
-      derivatives::pack<Dim, out_rank>(m_output.new_value(), out);
+  void pack_output(T* out, bool full) const override {
+    auto const& v{[&]() -> output_value const& {
+      if constexpr (requires(Out const& o) { o.new_value(); })
+        return m_output.new_value();
+      else
+        return m_output;
+    }()};
+    if constexpr (std::is_arithmetic_v<output_value>)
+      *out = v;
+    else if (full)
+      std::copy_n(v.raw_data(), full_size<Dim>(out_rank), out);
     else
-      derivatives::pack<Dim, out_rank>(m_output, out);
+      derivatives::pack<Dim, out_rank>(v, out);
   }
 
-  T read_component(property_base& source, std::size_t k) const override { return m_read.read_component(source, k); }
+  std::size_t width(bool full) const noexcept override { return m_read.width(full); }
 
-  std::function<void()> perturb(property_base& source, std::size_t k, T h) const override { return m_read.perturb(source, k, h); }
+  T read_component(property_base& source, std::size_t k, bool full) const override { return m_read.read_component(source, k, full); }
+
+  std::function<void()> perturb(property_base& source, std::size_t k, T h, bool full) const override {
+    return m_read.perturb(source, k, h, full);
+  }
 
 private:
   Out const& m_output;

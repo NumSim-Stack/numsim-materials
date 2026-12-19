@@ -101,21 +101,100 @@ or orientations the Mori–Tanaka tangent loses its major symmetry — a propert
 
 ### Self-consistent
 
-The reference medium is the unknown effective medium, so its Eshelby tensors depend on the result. The kernel
-iterates the fixed point inside the node — relaxed steps from the last converged medium (Voigt at first) until
-‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance` — and evaluates Sᵣ itself from its `shapes`:
+See the [UML diagrams](scs-uml/README.md) for kernel ownership, solver control flow and phase updates.
+
+**Migrating an existing deck.** A kernel without `reference` now integrates the anisotropic medium.
+The previous implementation combined an isotropic Eshelby tensor with the full reference stiffness.
+Both new choices use one consistent medium, so recheck calibrated results, especially for elongated inclusions.
+For the inexpensive analytical Picard path, select `"reference": "isotropised"`. Custom shapes that implement
+only `eshelby()` work for both isotropised methods, including the standalone graph residual.
+The anisotropic reference requires `polarisation_rule()`.
+Elastic phase tangents need both minor symmetries. The graph rejects `none` and major-only producers at finalization.
+
+The global composite and `mean_field_strain` both accept the same `self_consistent` kernel. At binding it builds a private property graph with one input node per phase, a `self_consistent_residual` and a rank-four, minor-symmetric system unknown. Each call supplies the current phase tangents and fractions and returns the converged concentration tensors. The surrounding material still owns the stress calculation and phase histories.
 
 ```json
 {"type": "mean_field_composite_global", "name": "sc", "phases": ["matrix", "spheres"],
- "kernel": {"type": "self_consistent", "relaxation": 0.5, "tolerance": 1e-10, "max_iterations": 100,
+ "kernel": {"type": "self_consistent", "method": "newton", "reference": "anisotropic",
+            "quadrature": "auto", "quadrature_order": 12, "tolerance": 1e-10, "max_iterations": 100,
             "shapes": {"matrix": {"type": "sphere"}, "spheres": {"type": "spheroid", "aspect_ratio": 3, "direction": [1, 0, 0]}}}}
 ```
 
-Shapes: `sphere`, `cylinder` (`direction`), `spheroid` (`aspect_ratio`, `direction`), `ellipsoid` (`semi_axes`).
-One update gives the converged tangent; it throws with the residual after `max_iterations`. The rule:
-**fixed points of the homogenisation converge inside a node, fixed points of the materials go through the
-graph** (§5). Sᵣ is the closed form at the Poisson's ratio of the isotropised effective tangent — exact for an
-isotropic medium, an approximation for an anisotropic one (aligned fibres).
+- `"method": "picard"` is the default. It takes relaxed fixed-point steps with `relaxation` in (0, 1], default 0.5. The private Picard graph omits derivative storage.
+- `"method": "newton"` takes full Newton steps with the analytical Jacobian assembled by the graph. The Picard relaxation setting has no effect on Newton. The gradient here is the derivative of the residual.
+- Both methods start at Voigt on first use and seed later solves with the last converged effective stiffness, accounting for changes to the Voigt estimate. Both require ‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance`. The limit `max_iterations` counts residual evaluations, including the first. An inner solve failure raises a cutback and preserves the previous successful seed. Reverting the outer context, restoring a checkpoint or loading saved state clears the seed. This keeps independent UMAT calls on the same thread isolated.
+- For a nonlinear local composite the inner SCS solve treats phase tangents as fixed. The outer material passes still update local strains, constitutive state and phase tangents until those agree.
+
+Shapes are `sphere`, `cylinder` (`direction`), `spheroid` (`aspect_ratio`, `direction`) and `ellipsoid` (`semi_axes`). The reference selects the polarisation strategy for both solvers. Custom shapes need a polarisation rule for anisotropic media. For isotropised media they only need the analytical fixed-shape Eshelby law described below.
+
+For implicit sensitivities in the enclosing graph, connect `self_consistent_residual` directly to a graph `system`. The [SCS derivation](scs-newton.md) and [JSON example](tensor-spaces.md#7-gradient-based-solution-of-the-self-consistent-scheme-scs) explain that configuration and its scaled absolute tolerance.
+
+`reference` selects the medium the inclusions are embedded in:
+
+- `anisotropic` (default): the self-consistent scheme proper. Tᵣ = (I + ℙᵣ(ℂ) : (ℂᵣ − ℂ))⁻¹ with Hill's
+  polarisation tensor of the shape in the anisotropic effective medium,
+  ℙ = (a₁a₂a₃ / 4π) ∫ sym[ξⱼ Nᵢₖ(ξ) ξₗ] / |Aξ|³ dS over the unit sphere, N = (ℂᵢⱼₖₗ ξⱼ ξₗ)⁻¹, with the semi-axes
+  in the shape's frame. The integral is a quadrature of directions fixed by the shape (`core/polarisation.h`):
+  Gauss–Legendre in the polar angle on panels graded towards the peak of the weight, so elongated and flat
+  spheroids stay accurate, and the trapezoid rule in the azimuth; an infinite cylinder is the line integral over
+  the circle across its axis. `"quadrature": "auto"` is the default: it uses Legendre for non-spheres and Lebedev
+  degree 77 for spheres, whose shape frame has no preferred axis. Explicit `"quadrature": "legendre"` uses the
+  requested `quadrature_order` for every shape, including spheres. The order is the number of Gauss points per
+  panel (at least 4× that in the azimuth), 2 to 64. The azimuth count also grows with the transverse axis ratio.
+  Order 2 is a coarse diagnostic setting. For semi-axes (1.26, 1, 1) the mass error is about 2.56% at order 2,
+  0.0104% at order 4 and below 1e-12 at order 12. Check convergence before using a low order in production.
+  Use a higher explicit Legendre order to check sphere accuracy in a strongly anisotropic medium.
+  In an isotropic medium the default reproduces the closed-form Eshelby tensors to 1e-10 for spheres,
+  cylinders, spheroids of aspect ratio 0.01 to 1000 and moderately triaxial ellipsoids.
+  In an anisotropic medium the accuracy depends on how the shape lies in it. Relative error in ℙ in a
+  transversely isotropic fibre-like medium (E₁/E₂ ≈ 11), against an independent 2000 × 2000 integration;
+  *aligned*: the shape axes on the medium axes, *tilted*: rotated by the Euler angles (0.3, 0.7, −0.4):
+
+  | shape | legendre 8 | legendre 12 | legendre 24 | lebedev 41 | lebedev 59 | lebedev 77 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | sphere, aligned / tilted (worst of 300 orientations) | — | — | — | 4e-7 / 3e-5 | 4e-10 / 5e-7 | 3e-13 / 9e-9 |
+  | prolate 2, aligned / tilted | 1e-7 / 3e-5 | 4e-11 / 4e-7 | 2e-13 / 1e-11 | 9e-9 / 4e-6 | 3e-12 / 4e-8 | 3e-13 / 3e-10 |
+  | prolate 5 | 2e-8 / 8e-6 | 6e-12 / 3e-7 | 2e-13 / 3e-11 | 2e-5 / 2e-4 | 2e-7 / 1e-5 | 6e-9 / 1e-6 |
+  | prolate 100 | 4e-11 / 2e-5 | 3e-13 / 2e-7 | 3e-13 / 9e-14 | 3e-3 / 4e-3 | 9e-4 / 1e-3 | 4e-4 / 5e-4 |
+  | oblate 0.1 | 1e-6 / 3e-5 | 1e-8 / 2e-6 | 1e-13 / 2e-10 | 1e-2 / 3e-3 | 5e-3 / 9e-4 | 2e-3 / 2e-4 |
+  | ellipsoid 10 : 3 : 1 | 3e-8 / 6e-6 | 9e-13 / 2e-7 | 1e-13 / 2e-11 | 1e-4 / 4e-4 | 4e-6 / 1e-4 | 1e-6 / 1e-5 |
+
+  The sphere row reports Lebedev choices, including the automatic degree 77 rule; explicit Legendre sphere
+  results are not tabulated. The effective stiffness is
+  much less sensitive than ℙ, and it is rotation covariant: rotating the microstructure rotates the converged ℂ
+  to round-off.
+  `"quadrature": "lebedev"` switches to Lebedev nodes u mapped to ξ = A⁻¹u / |A⁻¹u|, which absorbs the weight
+  a₁a₂a₃ / |Aξ|³ exactly (the mapping of the fibre orientation average), at a tabled `lebedev_degree`
+  (3 … 77, default 41); an infinite axis uses the line rule with at least 48 points. It pays for spheres and
+  near-spherical shapes. For elongated and flat shapes the nodes miss the weight's peak region and it converges
+  slowly (see the table); keep `legendre` there.
+  `"azimuth_mapping"` selects the angular map for the Legendre rule and for either quadrature's cylinder line
+  rule: `"none"` uses no stretch, `"balanced"` (default) uses √(a_q/a_r), and `"flat_weight"` uses a_q/a_r.
+  The rule increases its azimuth count with the axis ratio for each choice; a rule requiring more than one
+  million directions is rejected. `flat_weight` makes the cylinder's geometric weights constant, but can leave
+  the tensor integrand sharply varying, so compare orders to check the result.
+  The axes are normalized before either rule is built: a common size change has no effect. Axis ratios too
+  narrow to resolve in floating point are rejected. Compare results at increasing quadrature orders to assess
+  integration accuracy; the fixed point `tolerance` alone does not measure it.
+- `isotropised` projects the effective stiffness onto an isotropic reference ℂ₀ = iso(ℂ) and evaluates
+  Tᵣ = (I + ℙᵣ(ℂ₀) : (ℂᵣ − ℂ₀))⁻¹. Both methods use [analytical Eshelby coefficients](scs-newton.md#analytical-eshelby-polarisation). Newton differentiates with respect to the bulk and shear moduli. Angular quadrature settings have no effect on the isotropised result.
+
+Both give a major-symmetric tangent when all phases share one shape and orientation, and for continuous aligned
+fibres of equal Poisson's ratio both give the rule of mixtures along the fibres.
+
+**Cost and accuracy.** Each anisotropic value pass integrates each distinct direction and weight list once. Anisotropic Newton performs a separate gradient pass when a step is needed.
+The automatic sphere rule uses 1,015 directions. The tilted-sphere convergence results above motivate
+degree 77 for a general medium. Compare a cheaper explicit degree against it for your own material.
+
+The `scs_first` benchmark measures the first kernel solve after binding for both methods. Its arguments identify the aspect ratio, reference (1 for isotropised) and method (1 for Newton). The [validation study](scs-validation/README.md) compares both methods on an explicit graph with full steps and a fixed Voigt seed.
+
+The `scs_hill` benchmark isolates the cost of the value and full tmech derivative at degrees 41 and 77.
+A singular or nonfinite acoustic matrix raises a cutback with the zero-based direction index.
+
+With constant phases a composite computes this once. `mean_field_strain` recomputes it on every update in which
+a phase tangent changes, so with nonlinear phases (damage, plasticity) the anisotropic reference costs this
+per integration point and per update, and `orientation_phases` multiplies it by the number of directions.
+Select the reference according to the required physics.
 
 ---
 
@@ -134,7 +213,7 @@ strain ──► mean_field_strain ──strain_matrix──► matrix material 
   tensors, and produces `strain_<phase>` = ε_r,ₙ + Aᵣ : Δε (history properties: commit, revert and the UMAT
   state vector carry them) and `concentration_<phase>`. Its `kernel` is the same object as in §3 — any of
   `voigt`, `reuss`, `hill`, `dilute`, `mori_tanaka`, `self_consistent` — so with linear phases one pass equals
-  the global composite exactly; the self-consistent kernel converges its own fixed point inside every pass.
+  the global composite exactly; the self-consistent kernel solves its own graph system inside every pass.
   The concentrations and the strains are separate callbacks: with constant phases the concentrations are
   computed once and only the strains every update; a phase read over a local edge recomputes them every pass.
 - The phase materials consume those strains like any other strain: `"strain_source": "mt_strain",
@@ -217,7 +296,9 @@ stress and tangent of phase q from the `stress` / `tangent` templates, which def
 tangent). The phase material of direction q reads `strain_sf_<q>` of `sf_strain`.
 
 The kernel is any of §3. For `dilute` and `mori_tanaka`, `eshelby` is the template of an Eshelby node that is
-emitted per direction along it. For `self_consistent`, `shape` is the kernel shape of a fibre, placed along every
+emitted per direction along it. A distribution that would generate negative fractions (for example
+an unaligned distribution at degree 25) is rejected during expansion. Signed rules remain available
+for numerical integration. For `self_consistent`, `shape` is the kernel shape of a fibre, placed along every
 direction, and `matrix_shape` (default `sphere`) is the shape of the matrix. With elastic fibres one pass is the
 global composite over the same phases; Mori–Tanaka equals `short_fibre_composite` with `averaging`
 `concentration`.

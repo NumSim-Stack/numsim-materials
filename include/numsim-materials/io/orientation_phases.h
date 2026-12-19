@@ -74,6 +74,12 @@ std::vector<JsonType> expand_orientation_phases(JsonType const &e) {
   auto const nodes{orientation::half_nodes(orientation::fit_acg(symmetric_tensor<double>(std::span<double const, 6>{a.data(), 6})),
                                            static_cast<std::size_t>(precision))};
 
+  // Signed rules integrate functions, but a negative weight cannot represent a phase.
+  for (auto const& node : nodes)
+    if (node.second < 0)
+      throw std::invalid_argument("orientation_phases: Lebedev precision " + std::to_string(precision) +
+                                  " has negative weights; choose a positive rule such as 11 or 41");
+
   // the kernel as mean_field_strain reads it: the templates leave, self-consistent gets a shape per phase
   JsonType kernel = kernel_entry;
   for (char const *key : {"eshelby", "shape", "matrix_shape"})

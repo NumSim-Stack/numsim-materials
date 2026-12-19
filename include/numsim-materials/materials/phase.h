@@ -6,6 +6,7 @@
 
 #include <tmech/tmech.h>
 #include "numsim-materials/core/material_base.h"
+#include "numsim-materials/core/tensor_space.h"
 #include "numsim-materials/core/parameter_helpers.h"
 
 namespace numsim::materials {
@@ -45,8 +46,13 @@ public:
     if (Dim != 3 && (m_eshelby.output || m_depolarisation.output))
       throw std::invalid_argument("phase '" + base::name() + "': Eshelby and depolarisation tensors are three-dimensional");
     // one callback per relay: a varying fraction leaves the tensors constant, a local tangent the fraction
-    base::add_callback(&phase::copy_tangent, *m_tangent.output).reads(m_tangent.source, m_initial_tangent);
-    base::add_callback(&phase::copy_fraction, *m_fraction.output).reads(m_fraction.source);
+    base::require_minor(*m_tangent.source, &m_tangent_symmetry);
+    if (m_initial_tangent) base::require_minor(*m_initial_tangent);
+    auto tangent = base::add_callback(&phase::copy_tangent, *m_tangent.output).reads(m_tangent.source, m_initial_tangent);
+    // A global relay is an identity map. Local tangents retain their previous-pass/initial-seed
+    // semantics; differentiating that Picard history requires a separate residual formulation.
+    if (!m_initial_tangent) tangent.partials(*m_tangent.output, m_tangent.source);
+    base::add_callback(&phase::copy_fraction, *m_fraction.output).reads(m_fraction.source).partials(*m_fraction.output, m_fraction.source);
     if (m_eshelby.output)
       base::add_callback(&phase::copy_eshelby, *m_eshelby.output).reads(m_eshelby.source);
     if (m_depolarisation.output)
@@ -73,10 +79,13 @@ public:
   void copy_tangent() {
     *m_tangent.output = m_initial_tangent && m_first ? m_initial_tangent->get() : m_tangent.source->get();
     m_first = false;
+    if (!m_initial_tangent && base::want_partials())
+      tangent_space().identity(base::partial(*m_tangent.output, *m_tangent.source).raw_data());
   }
 
   void copy_fraction() {
     m_fraction.copy();
+    if (base::want_partials()) base::partial(*m_fraction.output, *m_fraction.source) = value_type{1};
     if (!(*m_fraction.output >= 0))
       throw std::invalid_argument("phase '" + base::name() + "': the volume fraction must be non-negative");
   }
@@ -85,6 +94,12 @@ public:
   void copy_depolarisation() { m_depolarisation.copy(); }
 
 private:
+  tensor_symmetry m_tangent_symmetry{tensor_symmetry::minor};
+  tensor_space<value_type, Dim> const& tangent_space() const {
+    static const tensor_space<value_type, Dim> minor({4, tensor_symmetry::minor});
+    static const tensor_space<value_type, Dim> both({4, tensor_symmetry::minor_major});
+    return m_tangent_symmetry == tensor_symmetry::minor ? minor : both;
+  }
   /// An output republishing an input; both null when the input is not wired.
   template <typename T>
   struct relay {
