@@ -241,6 +241,11 @@ public:
   /// The outputs declared unsymmetric_output(): tensors such as F, whose derivatives keep all their entries.
   const std::vector<property_base_type const*>& unsymmetric_outputs() const noexcept { return m_unsymmetric; }
   bool is_unsymmetric(property_base_type const* output) const noexcept { return std::ranges::contains(m_unsymmetric, output); }
+  auto const& tensor_symmetries() const noexcept { return m_tensor_symmetries; }
+  tensor_symmetry symmetry_of(property_base_type const* output) const noexcept {
+    auto const it{m_tensor_symmetries.find(output)};
+    return it == m_tensor_symmetries.end() ? tensor_symmetry::minor : it->second;
+  }
 
   /// A callback with declared reads: the inputs it reads and the outputs it fills (its own first).
   struct read_declaration {
@@ -582,6 +587,7 @@ protected:
   history_property<T>& add_history(std::string const& property_name, T&& data, Codec codec) {
     auto& value{add_history<T>(property_name, std::forward<T>(data))};
     m_history_slots.insert_or_assign(&value, history_slot<value_type>{value, codec});
+    m_explicit_history_codecs.push_back(&value);
     return value;
   }
 
@@ -594,6 +600,7 @@ public:
 
 private:
   std::unordered_map<property_base_type const*, history_slot<value_type>> m_history_slots;
+  std::vector<property_base_type const*> m_explicit_history_codecs;
 
 protected:
   template <typename T>
@@ -661,10 +668,30 @@ protected:
 
   /// `output` (a value add_property() or add_history() returned) is a tensor without minor symmetry.
   void declare_unsymmetric(void const* output) {
-    auto const& entry{output_entry_of("unsymmetric_output", output)};
-    if (is_unsymmetric(entry.property))
-      throw std::logic_error("unsymmetric_output(): '" + key_of(entry) + "' is declared twice");
-    m_unsymmetric.push_back(entry.property);
+    declare_tensor_symmetry(output, tensor_symmetry::none);
+  }
+
+  void declare_tensor_symmetry(void const* output, tensor_symmetry symmetry) {
+    auto const& entry{output_entry_of("tensor_symmetry", output)};
+    auto const rank{derivatives::property_rank<value_type, Traits::Dim>(*entry.property)};
+    if (!rank || *rank == 0) throw std::invalid_argument("tensor_symmetry(): requires a rank-2 or rank-4 output");
+    tensor_descriptor{*rank, symmetry}.validate();
+    if (!m_tensor_symmetries.emplace(entry.property, symmetry).second)
+      throw std::logic_error("tensor_symmetry(): '" + key_of(entry) + "' is declared twice");
+    if (symmetry == tensor_symmetry::none || symmetry == tensor_symmetry::major) {
+      m_unsymmetric.push_back(entry.property);
+      if constexpr (Traits::Dim == 3) {
+        if (entry.property->is_history() && !std::ranges::contains(m_explicit_history_codecs, entry.property)) {
+          auto const replace{[&]<std::size_t Rank>() {
+            using V = tmech::tensor<value_type, 3, Rank>;
+            auto& history{dynamic_cast<history_property<V>&>(**m_property_handler.find(name(), entry.property->traits().id.name))};
+            m_history_slots.insert_or_assign(entry.property, history_slot<value_type>{history, codecs::full_spatial_tensor<Rank>{}});
+          }};
+          if (*rank == 2) replace.template operator()<2>();
+          else replace.template operator()<4>();
+        }
+      }
+    }
   }
 
   /// The callback filling `outputs` reads the parameters, `inputs` and the outputs `own` of this material only:
@@ -801,6 +828,7 @@ private:
   };
   std::unordered_map<void const*, output_entry> m_outputs; ///< value address -> property
   std::vector<constant_declaration> m_constant_outputs;
+  std::unordered_map<property_base_type const*, tensor_symmetry> m_tensor_symmetries;
   std::vector<property_base_type const*> m_unsymmetric;    ///< outputs declared unsymmetric_output()
   std::vector<property_base_type const*> m_read_declared; ///< callbacks with declared reads
   std::vector<read_declaration> m_declared_reads;

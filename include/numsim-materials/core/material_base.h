@@ -135,6 +135,12 @@ protected:
     base::declare_unsymmetric(&output);
   }
 
+  /// Declares the admissible tensor space; the rank comes from the output's C++ type.
+  template <typename V>
+  void output_symmetry(V const& output, tensor_symmetry symmetry) {
+    base::declare_tensor_symmetry(&output, symmetry);
+  }
+
   /// A callback bound by add_callback() and the outputs it fills; their constness follows from its reads.
   /// Used in the constructor: the declarations it makes live in the material.
   template <bool Verifiable>

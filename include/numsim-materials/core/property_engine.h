@@ -106,7 +106,7 @@ public:
       m_stateful.insert(mat->stateful_outputs().begin(), mat->stateful_outputs().end());
     mark_unread(interfaces);
     collect_history_properties(properties);
-    collect_unsymmetric(interfaces);
+    collect_tensor_spaces(interfaces);
     form_groups(interfaces);
     find_constants(interfaces, writers);
     if constexpr (NUMSIM_MATERIALS_DEBUG_CHECKS)
@@ -854,24 +854,17 @@ private:
   using matrix = Eigen::Matrix<value_type, Eigen::Dynamic, Eigen::Dynamic>;
   using column_vector = Eigen::Matrix<value_type, Eigen::Dynamic, 1>;
   using tensor2 = tmech::tensor<value_type, Traits::Dim, 2>;
+  using tensor4 = tmech::tensor<value_type, Traits::Dim, 4>;
+  using space = tensor_space<value_type, Traits::Dim>;
   using system_declaration = typename material_interface_type::system_declaration;
   struct system_stage;
-  /// A scalar or a symmetric tensor a system reads or writes, by address: properties keep theirs.
+  /// A scalar or a tensor in its declared space that a system reads or writes, by address: properties keep theirs.
   struct value_ref {
     value_type* scalar{nullptr};
-    tensor2* tensor{nullptr};
-    void pack(value_type* out) const {
-      if (scalar)
-        *out = *scalar;
-      else
-        derivatives::pack<Traits::Dim, 2>(*tensor, out);
-    }
-    void unpack(value_type const* in) const {
-      if (scalar)
-        *scalar = *in;
-      else
-        derivatives::unpack<Traits::Dim, 2>(in, *tensor);
-    }
+    value_type* data{nullptr};
+    space layout{};
+    void pack(value_type* out) const { layout.pack(data, out); }
+    void unpack(value_type const* in) const { layout.unpack(in, data); }
   };
 
   /// Callbacks run in sequence (no system) or as a residual system's members until it converges.
@@ -991,28 +984,17 @@ private:
       if (auto const node{plan.target_nodes[i]})
         for (std::size_t j{0}; j < s.unknowns.size(); ++j)
           if (auto* d{plan.D[*node][j]})
-            pack_block(s.J, s.rows[i], s.columns[j], s.residual_ranks[i], s.ranks[j], d->data());
+            pack_block(s.J, s.rows[i], s.columns[j], s.residual_values[i].layout, s.unknown_values[j].layout, d->data());
   }
 
-  /// Packs d out / d in, given in full notation, into the Mandel block of `m` at (row, col): the boundary to an LU.
-  static void pack_block(matrix& m, Eigen::Index row, Eigen::Index col, std::size_t out_rank, std::size_t in_rank, value_type const* d) {
-    std::array<value_type, derivatives::width<Traits::Dim>(2) * derivatives::width<Traits::Dim>(4)> packed;
-    auto const rows{static_cast<Eigen::Index>(derivatives::width<Traits::Dim>(out_rank))};
-    auto const cols{static_cast<Eigen::Index>(derivatives::width<Traits::Dim>(in_rank))};
-    derivatives::pack_full<Traits::Dim>(out_rank, in_rank, d, packed.data());
-    m.block(row, col, rows, cols) = Eigen::Map<matrix const>(packed.data(), rows, cols);
+  /// Coordinate representation E_out^T J E_in of a derivative block.
+  static void pack_block(matrix& m, Eigen::Index row, Eigen::Index col, space const& out, space const& in, value_type const* d) {
+    std::vector<value_type> packed(out.width() * in.width());
+    out.pack_derivative(in, d, packed.data());
+    m.block(row, col, out.width(), in.width()) = Eigen::Map<matrix const>(packed.data(), out.width(), in.width());
   }
 
-  /// pack_block() of d out / d p for an unsymmetric seed p: every entry of p is a column.
-  static void pack_seed_block(matrix& m, Eigen::Index row, std::size_t out_rank, std::size_t in_rank, value_type const* d) {
-    std::array<value_type, derivatives::width<Traits::Dim>(2) * derivatives::full_size<Traits::Dim>(4)> packed;
-    auto const rows{static_cast<Eigen::Index>(derivatives::width<Traits::Dim>(out_rank))};
-    auto const cols{static_cast<Eigen::Index>(derivatives::full_size<Traits::Dim>(in_rank))};
-    derivatives::pack_layout<Traits::Dim>(d, out_rank + in_rank, out_rank, false, true, packed.data());
-    m.block(row, 0, rows, cols) = Eigen::Map<matrix const>(packed.data(), rows, cols);
-  }
-
-  /// J by forward differences, one Mandel component of x at a time, with a step relative to the size of x (1 when
+  /// J by forward differences, one independent component of x at a time, with a step relative to the size of x (1 when
   /// x is zero); the unknowns are back at x afterwards, also when a member throws.
   void jacobian_by_differences(system_stage& s, std::vector<property_base*> const& callbacks) {
     s.J.resize(s.height, s.width);
@@ -1058,46 +1040,49 @@ private:
       s.residual_values[i].pack(R.data() + s.rows[i]);
   }
 
-  /// The value of `prop` (rank 0 or 2) by address, resolved once; `old`: a history property's old value.
-  static value_ref value_of(property_base& prop, std::size_t rank, bool old) {
+  /// The value of `prop` (rank 0, 2 or 4) by address, resolved once; `old`: a history property's old value.
+  value_ref value_of(property_base& prop, std::size_t rank, bool old) const {
     auto const value{[&]<typename V>(std::type_identity<V>) -> V& {
-      if (old)
-        return dynamic_cast<numsim_core::history_property<V, property_traits>&>(prop).old_value();
+      if (old) return dynamic_cast<numsim_core::history_property<V, property_traits>&>(prop).old_value();
       return derivatives::value_in<V>(prop);
     }};
-    if (rank == 0)
-      return {&value(std::type_identity<value_type>{}), nullptr};
-    return {nullptr, &value(std::type_identity<tensor2>{})};
+    auto layout{space_of(&prop, rank)};
+    if (rank == 0) {
+      auto* ptr{&value(std::type_identity<value_type>{})};
+      return {ptr, ptr, std::move(layout)};
+    }
+    if (rank == 2) return {nullptr, value(std::type_identity<tensor2>{}).raw_data(), std::move(layout)};
+    return {nullptr, value(std::type_identity<tensor4>{}).raw_data(), std::move(layout)};
   }
 
-  /// The outputs declared unsymmetric_output(): a seed of one takes the full identity, a system refuses one.
-  void collect_unsymmetric(const std::vector<material_interface_type*>& interfaces) {
-    m_unsymmetric.clear();
+  void collect_tensor_spaces(const std::vector<material_interface_type*>& interfaces) {
+    m_symmetries.clear();
     for (auto const* mat : interfaces)
-      for (auto const* output : mat->unsymmetric_outputs())
-        m_unsymmetric.insert(find_in_graph(mat->name(), output->traits().id.name));
+      for (auto const& [output, symmetry] : mat->tensor_symmetries())
+        m_symmetries.emplace(find_in_graph(mat->name(), output->traits().id.name), symmetry);
   }
-  std::unordered_set<const property_base*> m_unsymmetric;
+  space space_of(property_base const* prop, std::size_t rank) const {
+    auto const it{m_symmetries.find(prop)};
+    return space{{rank, rank == 0 ? tensor_symmetry::none : it == m_symmetries.end() ? tensor_symmetry::minor : it->second}};
+  }
+  std::unordered_map<const property_base*, tensor_symmetry> m_symmetries;
 
-  /// A declaration with its properties: the unknowns and residuals in Mandel rows and columns.
+  /// A declaration with its properties: the unknowns and residuals in their declared coordinates.
   std::unique_ptr<system_stage> make_system(const material_interface_type& mat, const system_declaration& d) {
     auto s{std::make_unique<system_stage>()};
     s->declared = &d;
     s->name = d.own_residual ? prop_key(d.own_residual->traits().id) : mat.name();
     auto const rank{[&](property_base* prop) {
       auto const r{derivatives::property_rank<value_type, Traits::Dim>(*prop)};
-      if (!r || *r > 2)
-        throw std::logic_error(describe(*s) + ": '" + prop_key(prop->traits().id) + "' is neither a scalar nor a symmetric tensor");
-      if (m_unsymmetric.contains(prop))
-        throw std::logic_error(describe(*s) + ": '" + prop_key(prop->traits().id) +
-                               "' is declared unsymmetric_output(); a system solves for scalars and symmetric tensors only");
+      if (!r || *r > 4)
+        throw std::logic_error(describe(*s) + ": '" + prop_key(prop->traits().id) + "' is neither a scalar nor a rank-2 or rank-4 tensor");
       return *r;
     }};
     for (auto const* unknown : d.unknowns) {
       s->unknowns.push_back(find_in_graph(mat.name(), unknown->traits().id.name));
       s->ranks.push_back(rank(s->unknowns.back()));
       s->columns.push_back(s->width);
-      s->width += static_cast<Eigen::Index>(derivatives::width<Traits::Dim>(s->ranks.back()));
+      s->width += static_cast<Eigen::Index>(space_of(s->unknowns.back(), s->ranks.back()).width());
     }
     if (d.own_residual)
       s->residuals.push_back(find_in_graph(mat.name(), d.own_residual->traits().id.name));
@@ -1106,7 +1091,7 @@ private:
     for (auto* residual : s->residuals) {
       s->residual_ranks.push_back(rank(residual));
       s->rows.push_back(s->height);
-      s->height += static_cast<Eigen::Index>(derivatives::width<Traits::Dim>(s->residual_ranks.back()));
+      s->height += static_cast<Eigen::Index>(space_of(residual, s->residual_ranks.back()).width());
     }
     for (std::size_t i{0}; i < s->unknowns.size(); ++i) {
       s->unknown_values.push_back(value_of(*s->unknowns[i], s->ranks[i], false));
@@ -1114,6 +1099,9 @@ private:
     }
     for (std::size_t i{0}; i < s->residuals.size(); ++i)
       s->residual_values.push_back(value_of(*s->residuals[i], s->residual_ranks[i], false));
+    if (s->width != 0 && s->width != s->height)
+      throw std::logic_error(describe(*s) + ": unknown and residual tensor spaces have different dimensions (" +
+                             prop_key(s->unknowns.front()->traits().id) + ", " + prop_key(s->residuals.front()->traits().id) + ")");
     s->scalar = s->width == 1 && s->height == 1;
     s->R.resize(s->height);
     s->R_fd.resize(s->height);
@@ -1364,8 +1352,8 @@ private:
     std::vector<std::size_t> nodes; ///< read after this fold: the target and the residuals of the later systems
     std::vector<std::unique_ptr<value_holder>> dx; ///< dx/dp per unknown
     derivatives::scale_kernel<value_type> scale{nullptr}; ///< of a scalar system: dx/dp = -(1 / J) B
-    matrix J, B, dx_dp;             ///< in Mandel components for the LU, unless the system is scalar
-    bool full_seed{false};          ///< p is unsymmetric: the columns of B and dx_dp are its entries
+    matrix J, B, dx_dp;             ///< in tensor-space coordinates for the LU, unless the system is scalar
+    space seed_space{};
     Eigen::PartialPivLU<matrix> lu;
     std::vector<derivative_op> ops; ///< D[node][p] += D[node][x] dx/dp
   };
@@ -1376,7 +1364,7 @@ private:
     std::vector<const property_base*> targets;
     std::vector<std::optional<std::size_t>> target_nodes;
     std::vector<std::size_t> seed_ranks;
-    std::vector<char> seed_full;             ///< per seed: declared unsymmetric_output(), its identity is the full one
+    std::vector<space> seed_spaces;
     std::vector<std::size_t> ranks;          ///< per node
     std::vector<std::vector<value_holder*>> D; ///< null: zero
     std::vector<std::unique_ptr<value_holder>> values;
@@ -1389,7 +1377,7 @@ private:
     std::vector<fill_ref> fills; ///< of the steps' callbacks that fill their partials on request
   };
 
-  /// A declared system as update() solves it, in Mandel components: unknown i in the columns from columns[i],
+  /// A declared system as update() solves it, in tensor-space coordinates: unknown i in the columns from columns[i],
   /// its residual in the rows from rows[i].
   struct system_stage {
     const system_declaration* declared{nullptr};
@@ -1538,8 +1526,8 @@ private:
       if (s->scalar)
         f.scale = derivatives::scale_kernel_for<value_type, Traits::Dim>(seed_rank);
       if (!s->scalar) {
-        f.full_seed = m_unsymmetric.contains(seed);
-        auto const p{static_cast<Eigen::Index>(derivatives::width<Traits::Dim>(seed_rank, f.full_seed))};
+        f.seed_space = space_of(seed, seed_rank);
+        auto const p{static_cast<Eigen::Index>(f.seed_space.width())};
         f.J = matrix::Zero(s->height, s->width);
         f.B = matrix::Zero(s->height, p);
         f.dx_dp = matrix::Zero(s->width, p);
@@ -1571,7 +1559,7 @@ private:
     for (auto const& [seed, rank] : seeds) {
       node.emplace(seed, plan.seed_ranks.size());
       plan.seed_ranks.push_back(rank);
-      plan.seed_full.push_back(m_unsymmetric.contains(seed));
+      plan.seed_spaces.push_back(space_of(seed, rank));
     }
     plan.ranks = plan.seed_ranks;
     for (auto const* prop : m_property_execution_order | std::views::filter([&](auto* p) { return up.contains(p) && !node.contains(p); })) {
@@ -1664,6 +1652,11 @@ private:
       }
       return plan.D[k][j];
     }};
+    auto const identity{[&](std::size_t j) {
+      if (!plan.D[j][j])
+        plan.seed_spaces[j].identity(buffer(j, j)->data());
+      return plan.D[j][j];
+    }};
     std::vector<std::vector<char>> reached(nodes, std::vector<char>(seeds, 0)), written(nodes, std::vector<char>(seeds, 0));
     for (std::size_t j{0}; j < seeds; ++j) // the seeds' own D: the identity
       reached[j][j] = written[j][j] = 1;
@@ -1675,17 +1668,15 @@ private:
         reached[step.out][j] = written[step.out][j] = 1;
         auto const a{plan.ranks[step.out]}, s{plan.seed_ranks[j]};
         auto* out{buffer(step.out, j)};
-        if (step.in == j)
+        auto const symmetry{plan.seed_spaces[j].descriptor().symmetry};
+        bool const project_seed{symmetry == tensor_symmetry::major || symmetry == tensor_symmetry::minor_major};
+        if (step.in == j && project_seed) (void)identity(j);
+        if (step.in == j && !project_seed)
           plan.ops.push_back({derivatives::seed_kernel_for<value_type, Traits::Dim>(a, s, assign), step.block->object(), nullptr, out->object()});
         else
           plan.ops.push_back({derivatives::step_kernel_for<value_type, Traits::Dim>(a, plan.ranks[step.in], s, assign), step.block->object(),
                               plan.D[step.in][j]->object(), out->object(), scratch(a, plan.ranks[step.in], s, assign)});
       }
-    auto const identity{[&](std::size_t j) {
-      if (!plan.D[j][j])
-        derivatives::identity<value_type, Traits::Dim>(plan.seed_ranks[j], buffer(j, j)->object(), plan.seed_full[j] != 0);
-      return plan.D[j][j];
-    }};
     auto const zeroed{[&](std::size_t k) { // D[k][p] written by a fold, maybe by no op
       auto* d{buffer(k, 0)};
       if (!written[k][0]) {
@@ -1748,7 +1739,7 @@ private:
   }
 
   /// Per system passed, at its converged point R(x, p) = 0: dx/dp = -J^-1 B with J = dR/dx and B = dR/dp, then
-  /// D[node][p] += D[node][x] dx/dp for the nodes read later. A scalar system divides; others solve in Mandel
+  /// D[node][p] += D[node][x] dx/dp for the nodes read later. A scalar system divides; others solve in tensor-space
   /// components. A singular J throws a cutback_error.
   static void fold(derivative_plan& plan) {
     auto const p_rank{plan.seed_ranks[0]};
@@ -1769,11 +1760,8 @@ private:
         for (std::size_t i{0}; i < s.residuals.size(); ++i)
           if (auto const node{plan.target_nodes[f.first_target + i]}) {
             for (std::size_t u{0}; u < s.unknowns.size(); ++u)
-              pack_block(f.J, s.rows[i], s.columns[u], s.residual_ranks[i], s.ranks[u], plan.D[*node][f.first_seed + u]->data());
-            if (f.full_seed)
-              pack_seed_block(f.B, s.rows[i], s.residual_ranks[i], p_rank, plan.D[*node][0]->data());
-            else
-              pack_block(f.B, s.rows[i], 0, s.residual_ranks[i], p_rank, plan.D[*node][0]->data());
+              pack_block(f.J, s.rows[i], s.columns[u], s.residual_values[i].layout, s.unknown_values[u].layout, plan.D[*node][f.first_seed + u]->data());
+            pack_block(f.B, s.rows[i], 0, s.residual_values[i].layout, f.seed_space, plan.D[*node][0]->data());
           }
         f.lu.compute(f.J);
         f.dx_dp = f.lu.solve(f.B);
@@ -1781,27 +1769,14 @@ private:
           throw singular();
         f.dx_dp = -f.dx_dp;
         for (std::size_t u{0}; u < s.unknowns.size(); ++u) {
-          auto const rows{static_cast<Eigen::Index>(derivatives::width<Traits::Dim>(s.ranks[u]))};
-          if (f.full_seed) {
-            unpack_seed_columns(f.dx_dp.middleRows(s.columns[u], rows), s.ranks[u], p_rank, f.dx[u]->data());
-          } else {
-            std::array<value_type, derivatives::width<Traits::Dim>(2) * derivatives::width<Traits::Dim>(4)> packed;
-            Eigen::Map<matrix>(packed.data(), rows, f.dx_dp.cols()) = f.dx_dp.middleRows(s.columns[u], rows);
-            derivatives::unpack_full<Traits::Dim>(s.ranks[u], p_rank, packed.data(), f.dx[u]->data());
-          }
+          auto const& layout{s.unknown_values[u].layout};
+          matrix const block{f.dx_dp.middleRows(s.columns[u], layout.width())};
+          layout.unpack_derivative(f.seed_space, block.data(), f.dx[u]->data());
         }
       }
       for (auto const& op : f.ops)
         op.kernel(op.P, op.in, op.out, op.scratch);
     }
-  }
-
-  /// The inverse of pack_seed_block(): dx/dp in full notation from its rows of dx_dp.
-  template <typename Rows>
-  static void unpack_seed_columns(Rows const& block, std::size_t out_rank, std::size_t in_rank, value_type* d) {
-    std::array<value_type, derivatives::width<Traits::Dim>(2) * derivatives::full_size<Traits::Dim>(4)> packed;
-    Eigen::Map<matrix>(packed.data(), block.rows(), block.cols()) = block;
-    derivatives::unpack_layout<Traits::Dim>(packed.data(), out_rank + in_rank, out_rank, false, true, d);
   }
 
   edge_kind kind_of(const property_base* from, const property_base* to) const {

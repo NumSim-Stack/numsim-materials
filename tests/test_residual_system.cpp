@@ -1424,20 +1424,20 @@ private:
   nm::input_property<tensor2, nm::property_traits> const &m_F;
 };
 
-TEST(ResidualSystemValidation, AnUnsymmetricResidualIsRejectedAtFinalizeWithItsName) {
+TEST(ResidualSystemValidation, MismatchedResidualSpaceIsRejectedAtFinalizeWithItsName) {
   ctx_type ctx;
   make_system(ctx, {{"B", nm::unknown_kind::sym_tensor}}, {{"rows::r", "B"}});
   add<difference_row>(ctx, "rows", {{"unsymmetric", true}});
   auto const message{thrown<std::logic_error>([&] { ctx.finalize(); })};
-  EXPECT_TRUE(message.contains("'rows::r'") && message.contains("unsymmetric_output()")) << message;
+  EXPECT_TRUE(message.contains("rows::r") && message.contains("different dimensions")) << message;
 }
 
-TEST(ResidualSystemValidation, AnUnsymmetricUnknownIsRejectedAtFinalizeWithItsName) {
+TEST(ResidualSystemValidation, MismatchedUnknownSpaceIsRejectedAtFinalizeWithItsName) {
   ctx_type ctx;
   add<unsymmetric_unknown_system>(ctx, "solver");
   add<difference_row>(ctx, "rows", {{"x_source", "solver::X"}});
   auto const message{thrown<std::logic_error>([&] { ctx.finalize(); })};
-  EXPECT_TRUE(message.contains("'solver::X'") && message.contains("unsymmetric_output()")) << message;
+  EXPECT_TRUE(message.contains("solver::X") && message.contains("different dimensions")) << message;
 }
 
 TEST(ResidualSystemTangent, AnUnsymmetricSeedFoldsWithAllItsEntries) {
