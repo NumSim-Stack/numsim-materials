@@ -291,7 +291,7 @@ TEST(MeanFieldKernels, SelfConsistentStopsOnANonFiniteResidual) {
     FAIL() << "a NaN tangent converged";
   } catch (nm::umat::cutback_error const &e) {
     std::string const what{e.what()};
-    EXPECT_NE(what.find("non-finite residual in iteration 1"), std::string::npos) << what;
+    EXPECT_NE(what.find("non-finite acoustic matrix at direction 0"), std::string::npos) << what;
   }
 }
 
@@ -445,3 +445,26 @@ TEST(MeanFieldKernels, ReadFromAJsonObject) {
 }
 
 } // namespace
+
+TEST(MeanFieldKernels, AnalyticalOnlyShapeRemainsUsable) {
+  struct analytical_sphere final : mf::shape<policy> {
+    tensor4 eshelby(T nu) const override { return nm::eshelby::sphere(nu); }
+  } shape;
+  EXPECT_LT(relative(shape.eshelby(nu_m()), nm::eshelby::sphere(nu_m())), 1e-14);
+  EXPECT_THROW((void)shape.polarisation_rule({}), std::invalid_argument);
+}
+
+TEST(MeanFieldKernels, IdenticalRulesShareOnlyWithinOneBinding) {
+  mf::phase_rules<policy> rules;
+  tmech::tensor<T, 3, 2> const R{tmech::eye<T, 3, 2>()};
+  auto sphere = nm::polarisation::lebedev<T>({1, 1, 1}, R, 41);
+  rules.add(sphere);
+  rules.add(sphere);
+  EXPECT_EQ(&rules[0], &rules[1]);
+  sphere.front().weight *= 2;
+  rules.add(sphere);
+  EXPECT_NE(&rules[0], &rules[2]);
+  sphere.front().xi(0) = -sphere.front().xi(0);
+  rules.add(sphere);
+  EXPECT_NE(&rules[2], &rules[3]);
+}

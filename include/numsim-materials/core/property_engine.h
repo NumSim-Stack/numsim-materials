@@ -989,9 +989,7 @@ private:
 
   /// Coordinate representation E_out^T J E_in of a derivative block.
   static void pack_block(matrix& m, Eigen::Index row, Eigen::Index col, space const& out, space const& in, value_type const* d) {
-    std::vector<value_type> packed(out.width() * in.width());
-    out.pack_derivative(in, d, packed.data());
-    m.block(row, col, out.width(), in.width()) = Eigen::Map<matrix const>(packed.data(), out.width(), in.width());
+    out.pack_derivative(in, d, &m(row, col), static_cast<std::size_t>(m.outerStride()));
   }
 
   /// J by forward differences, one independent component of x at a time, with a step relative to the size of x (1 when
@@ -1060,6 +1058,14 @@ private:
     for (auto const* mat : interfaces)
       for (auto const& [output, symmetry] : mat->tensor_symmetries())
         m_symmetries.emplace(find_in_graph(mat->name(), output->traits().id.name), symmetry);
+    for (auto const* mat : interfaces)
+      for (auto const& [input, resolved] : mat->minor_inputs()) {
+        auto const* prop = find_in_graph(input->source_owner(), input->source_name());
+        auto const symmetry = space_of(prop, 4).descriptor().symmetry;
+        if (symmetry != tensor_symmetry::minor && symmetry != tensor_symmetry::minor_major)
+          throw std::invalid_argument(mat->name() + ": " + prop_key(prop->traits().id) + " requires minor symmetry");
+        if (resolved) *resolved = symmetry;
+      }
   }
   space space_of(property_base const* prop, std::size_t rank) const {
     auto const it{m_symmetries.find(prop)};
@@ -1102,6 +1108,11 @@ private:
     if (s->width != 0 && s->width != s->height)
       throw std::logic_error(describe(*s) + ": unknown and residual tensor spaces have different dimensions (" +
                              prop_key(s->unknowns.front()->traits().id) + ", " + prop_key(s->residuals.front()->traits().id) + ")");
+    if (d.method == system_method::picard)
+      for (std::size_t i = 0; i < s->unknowns.size(); ++i)
+        if (s->unknown_values[i].layout.descriptor() != s->residual_values[i].layout.descriptor())
+          throw std::logic_error(describe(*s) + ": Picard needs matching tensor spaces for " +
+                                 prop_key(s->unknowns[i]->traits().id) + " and " + prop_key(s->residuals[i]->traits().id));
     s->scalar = s->width == 1 && s->height == 1;
     s->R.resize(s->height);
     s->R_fd.resize(s->height);
@@ -1770,8 +1781,8 @@ private:
         f.dx_dp = -f.dx_dp;
         for (std::size_t u{0}; u < s.unknowns.size(); ++u) {
           auto const& layout{s.unknown_values[u].layout};
-          matrix const block{f.dx_dp.middleRows(s.columns[u], layout.width())};
-          layout.unpack_derivative(f.seed_space, block.data(), f.dx[u]->data());
+          layout.unpack_derivative(f.seed_space, &f.dx_dp(s.columns[u], 0), f.dx[u]->data(),
+                                   static_cast<std::size_t>(f.dx_dp.outerStride()));
         }
       }
       for (auto const& op : f.ops)

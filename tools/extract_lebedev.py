@@ -31,8 +31,13 @@ def main() -> None:
         assert len(theta) == len(phi) == len(w)
         out.append(f"inline constexpr std::array<node, {len(w)}> precision_{p}{{{{")
         for t, f, wi in zip(theta, phi, w):
-            t, f = math.radians(t), math.radians(f)
-            out.append(f"    {{{math.cos(t) * math.sin(f):.17g}, {math.sin(t) * math.sin(f):.17g}, {math.cos(f):.17g}, {wi:.17g}}},")
+            # Preserve exact coordinate planes before inverse-axis scaling.
+            tr, fr = math.radians(t), math.radians(f)
+            sf = 0.0 if f % 180 == 0 else math.sin(fr)
+            x = 0.0 if sf == 0 or t % 180 == 90 else math.cos(tr) * sf
+            y = 0.0 if sf == 0 or t % 180 == 0 else math.sin(tr) * sf
+            z = 0.0 if f % 180 == 90 else math.cos(fr)
+            out.append(f"    {{{x:.17g}, {y:.17g}, {z:.17g}, {wi:.17g}}},")
         out.append("}};")
         out.append("")
     out += ["} // namespace numsim::materials::lebedev::detail", "", "#endif // NUMSIM_MATERIALS_CORE_LEBEDEV_TABLES_H", ""]

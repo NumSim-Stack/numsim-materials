@@ -239,8 +239,17 @@ public:
   const std::vector<constant_declaration>& constant_outputs() const noexcept { return m_constant_outputs; }
 
   /// The outputs declared unsymmetric_output(): tensors such as F, whose derivatives keep all their entries.
-  const std::vector<property_base_type const*>& unsymmetric_outputs() const noexcept { return m_unsymmetric; }
-  bool is_unsymmetric(property_base_type const* output) const noexcept { return std::ranges::contains(m_unsymmetric, output); }
+  auto unsymmetric_outputs() const {
+    std::vector<property_base_type const*> result;
+    for (auto const& [property, symmetry] : m_tensor_symmetries)
+      if (is_unsymmetric(property)) result.push_back(property);
+    return result;
+  }
+  bool is_unsymmetric(property_base_type const* output) const noexcept {
+    auto const symmetry = symmetry_of(output);
+    return symmetry == tensor_symmetry::none || symmetry == tensor_symmetry::major;
+  }
+  auto const& minor_inputs() const noexcept { return m_minor_inputs; }
   auto const& tensor_symmetries() const noexcept { return m_tensor_symmetries; }
   tensor_symmetry symmetry_of(property_base_type const* output) const noexcept {
     auto const it{m_tensor_symmetries.find(output)};
@@ -677,7 +686,13 @@ protected:
     m_constant_outputs.push_back({entry.property, std::move(reads), {}, entry.take});
   }
 
-  /// `output` (a value add_property() or add_history() returned) is a tensor without minor symmetry.
+  /// Elasticity inputs require both minor symmetries. Optionally retain the exact
+  /// producer symmetry for an identity partial, resolved once during finalization.
+  void require_minor(input_wire_base const& input, tensor_symmetry* resolved = nullptr) {
+    m_minor_inputs.emplace_back(&input, resolved);
+  }
+
+  /// The given output is a tensor without minor symmetry.
   void declare_unsymmetric(void const* output) {
     declare_tensor_symmetry(output, tensor_symmetry::none);
   }
@@ -690,7 +705,6 @@ protected:
     if (!m_tensor_symmetries.emplace(entry.property, symmetry).second)
       throw std::logic_error("tensor_symmetry(): '" + key_of(entry) + "' is declared twice");
     if (symmetry == tensor_symmetry::none || symmetry == tensor_symmetry::major) {
-      m_unsymmetric.push_back(entry.property);
       if constexpr (Traits::Dim == 3) {
         if (entry.property->is_history() && !std::ranges::contains(m_explicit_history_codecs, entry.property)) {
           auto const replace{[&]<std::size_t Rank>() {
@@ -840,7 +854,7 @@ private:
   std::unordered_map<void const*, output_entry> m_outputs; ///< value address -> property
   std::vector<constant_declaration> m_constant_outputs;
   std::unordered_map<property_base_type const*, tensor_symmetry> m_tensor_symmetries;
-  std::vector<property_base_type const*> m_unsymmetric;    ///< outputs declared unsymmetric_output()
+  std::vector<std::pair<input_wire_base const*, tensor_symmetry*>> m_minor_inputs;
   std::vector<property_base_type const*> m_read_declared; ///< callbacks with declared reads
   std::vector<read_declaration> m_declared_reads;
   std::vector<property_base_type const*> m_stateful;      ///< outputs never constant

@@ -229,14 +229,14 @@ json_reader_registry<JsonType> make_default_json_registry() {
                             name == "major" ? tensor_symmetry::major : name == "minor_major" ? tensor_symmetry::minor_major :
                             throw std::runtime_error(key + ": unknown tensor symmetry '" + name + "'")};
         u.tensor = tensor_descriptor{rank, symmetry};
-        u.tensor->validate();
+        u.tensor.validate();
       } else {
         if (adapter::contains(elem, "symmetry")) throw std::runtime_error(key + ": symmetry requires rank");
         const auto kind = adapter::template get<std::string>(adapter::at(elem, "kind"));
         if (kind == "sym_tensor")
-          u.kind = unknown_kind::sym_tensor;
+          u.tensor = system_unknown::legacy(unknown_kind::sym_tensor);
         else if (kind == "sym_tensor4")
-          u.kind = unknown_kind::sym_tensor4;
+          u.tensor = system_unknown::legacy(unknown_kind::sym_tensor4);
         else if (kind != "scalar")
           throw std::runtime_error(key + ": unknown '" + u.name + "' has the kind '" + kind + "' (scalar, sym_tensor or sym_tensor4)");
       }

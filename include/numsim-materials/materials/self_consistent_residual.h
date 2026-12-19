@@ -3,9 +3,8 @@
 
 #include "numsim-materials/core/isotropize.h"
 #include "numsim-materials/core/material_base.h"
-#include "numsim-materials/core/tensor_space.h"
-#include "numsim-materials/mean_field/shapes.h"
-#include <array>
+#include "numsim-materials/mean_field/self_consistent.h"
+#include <limits>
 #include <cmath>
 #include <map>
 #include <string>
@@ -22,7 +21,6 @@ public:
   using base = material_base<self_consistent_residual<Traits>, Traits>;
   using T = typename base::value_type;
   using tensor4 = tmech::tensor<T, 3, 4>;
-  using tensor8 = tmech::tensor<T, 3, 8>;
   using spec = object_spec<typename base::parameter_handler>;
   static_assert(base::Dim == 3);
 
@@ -33,28 +31,9 @@ public:
         m_R(base::template add_output<tensor4>("residual")), m_U(unknown_input()), m_scale(base::template get_parameter<T>("scale")) {
     if (!(m_scale > 0) || !std::isfinite(m_scale))
       throw std::invalid_argument("self_consistent_residual: scale must be finite and positive");
-    auto const &ref = base::template get_parameter<std::string>("reference");
-    if (ref != "anisotropic" && ref != "isotropised")
-      throw std::invalid_argument("self_consistent_residual: unknown reference '" + ref + "'");
-    m_isotropic = ref == "isotropised";
-    auto const &q = base::template get_parameter<std::string>("quadrature");
-    auto const &a = base::template get_parameter<std::string>("azimuth_mapping");
-    if (q != "auto" && q != "legendre" && q != "lebedev")
-      throw std::invalid_argument("self_consistent_residual: unknown quadrature '" + q + "'");
-    if (a != "none" && a != "balanced" && a != "flat_weight")
-      throw std::invalid_argument("self_consistent_residual: unknown azimuth_mapping '" + a + "'");
-    int order = base::template get_parameter<int>(q == "lebedev" ? "lebedev_degree" : "quadrature_order");
-    if (q != "lebedev" && (order < 2 || order > 64))
-      throw std::invalid_argument("self_consistent_residual: quadrature_order must lie in [2, 64]");
-    if (q == "lebedev")
-      (void)lebedev::rule(static_cast<std::size_t>(order));
-    polarisation::scheme scheme{q == "auto"       ? polarisation::quadrature::automatic
-                                : q == "legendre" ? polarisation::quadrature::legendre
-                                                  : polarisation::quadrature::lebedev,
-                                static_cast<std::size_t>(order),
-                                a == "none"       ? polarisation::azimuth_mapping::none
-                                : a == "balanced" ? polarisation::azimuth_mapping::balanced
-                                                  : polarisation::azimuth_mapping::flat_weight};
+    auto const options = mean_field::self_consistent_options::read(base::m_parameter_handler);
+    m_isotropic = options.reference == mean_field::reference_medium::isotropised;
+    base::require_minor(m_U);
     auto const &names = base::template get_parameter<std::vector<std::string>>("phases");
     auto const &shapes = base::template get_parameter<std::map<std::string, spec>>("shapes");
     if (names.empty())
@@ -63,8 +42,9 @@ public:
       auto it = shapes.find(name);
       if (it == shapes.end())
         throw std::invalid_argument("self_consistent_residual: no shape for phase '" + name + "'");
-      m_rules.push_back(mean_field::shape_registry<Traits>().make(it->second)->polarisation_rule(scheme));
+      m_rules.add(mean_field::shape_registry<Traits>().make(it->second)->polarisation_rule(options.scheme));
       m_phase.push_back(&base::template add_input<tensor4>(name, "tangent", EdgeKind::Global));
+      base::require_minor(*m_phase.back());
       m_fraction.push_back(&base::template add_input<T>(name, "volume_fraction", EdgeKind::Global));
       m_P.push_back(&base::template add_output<tensor4>("polarisation_" + name));
       m_T.push_back(&base::template add_output<tensor4>("dilute_" + name));
@@ -91,11 +71,7 @@ public:
     required<std::map<std::string, spec>>(p, "shapes");
     required<std::string>(p, "unknown_source");
     optional<T>(p, "scale", T{1});
-    optional<std::string>(p, "reference", std::string{"anisotropic"});
-    optional<std::string>(p, "quadrature", std::string{"auto"});
-    optional<std::string>(p, "azimuth_mapping", std::string{"balanced"});
-    optional<int>(p, "quadrature_order", 12);
-    optional<int>(p, "lebedev_degree", 41);
+    mean_field::self_consistent_options::declare(p);
     return p;
   }
 
@@ -107,26 +83,7 @@ private:
 
   static tensor4 product(tensor4 const &A, tensor4 const &B) { return tmech::dcontract(A, B); }
 
-  /// Represent a linear directional map in the declared tensor space. No finite differences.
-  template <typename F> static tensor8 differential(F &&f) {
-    static tensor_space<T, 3> const space({4, tensor_symmetry::minor});
-    std::array<T, 36 * 36> matrix{};
-    for (std::size_t col = 0; col < 36; ++col) {
-      std::array<T, 36> unit{};
-      unit[col] = 1;
-      tensor4 H;
-      space.unpack(unit.data(), H.raw_data());
-      tensor4 const d = f(H);
-      space.pack(d.raw_data(), matrix.data() + 36 * col);
-    }
-    tensor8 result;
-    space.unpack_derivative(space, matrix.data(), result.raw_data());
-    return result;
-  }
-  static tensor8 const &identity() {
-    static tensor8 const I = differential([](tensor4 const &H) { return H; });
-    return I;
-  }
+  static tensor4 const& I() { return sym_identity<T, 3>(); }
 
   void trial() {
     m_C = m_scale * m_U.get();
@@ -138,7 +95,7 @@ private:
       total += c;
       m_C += c * m_phase[r]->get();
       if (base::want_partials()) {
-        base::partial(m_C, *m_phase[r]) = c * identity();
+        mean_field::sandwich_derivative(base::partial(m_C, *m_phase[r]), I(), I(), c);
         base::partial(m_C, *m_fraction[r]) = m_phase[r]->get();
       }
     }
@@ -148,33 +105,42 @@ private:
     if (!base::checking_perturbation() && std::abs(total - 1) > tolerance)
       throw std::invalid_argument("self_consistent_residual: volume fractions must sum to one");
     if (base::want_partials())
-      base::partial(m_C, m_U) = m_scale * identity();
+      mean_field::sandwich_derivative(base::partial(m_C, m_U), I(), I(), m_scale);
   }
   void reference() {
     m_B = m_isotropic ? isotropic_part(m_C) : m_C;
-    if (base::want_partials())
-      base::partial(m_B, m_C) = m_isotropic ? differential([](tensor4 const &H) { return isotropic_part(H); }) : identity();
+    if (!base::want_partials()) return;
+    auto& derivative = base::partial(m_B, m_C);
+    if (!m_isotropic) {
+      mean_field::sandwich_derivative(derivative, I(), I());
+      return;
+    }
+    auto const& V = vol_projector<T, 3>();
+    auto const& D = dev_projector<T, 3>();
+    derivative = tmech::otimes(V, V) + tmech::otimes(D, D) / T{5};
   }
   void polarisation() {
     for (std::size_t r = 0; r < m_P.size(); ++r) {
-      if (base::want_partials()) {
-        auto const [P, dP] = polarisation::hill_with_derivative<T>(m_rules[r], m_B);
-        *m_P[r] = P;
-        base::partial(*m_P[r], m_B) = dP;
-      } else
+      auto const first = m_rules.first(r);
+      if (first != r) {
+        *m_P[r] = *m_P[first];
+        if (base::want_partials()) base::partial(*m_P[r], m_B) = base::partial(*m_P[first], m_B);
+      } else if (base::want_partials()) {
+        polarisation::hill_with_derivative_into<T>(m_rules[r], m_B, *m_P[r], base::partial(*m_P[r], m_B));
+      } else {
         *m_P[r] = polarisation::hill<T>(m_rules[r], m_B);
+      }
     }
   }
   void dilute(std::size_t r) {
     tensor4 const D = m_phase[r]->get() - m_B;
     auto &Tr = *m_T[r];
-    Tr = tmech::inv(tensor4{sym_identity<T, 3>() + product(*m_P[r], D)});
-    if (!base::want_partials())
-      return;
-    auto const sandwich = [&](tensor4 const &H) { return product(product(Tr, H), Tr); };
-    base::partial(Tr, m_B) = differential([&](tensor4 const &H) { return sandwich(product(*m_P[r], H)); });
-    base::partial(Tr, *m_P[r]) = differential([&](tensor4 const &H) { return tensor4{-sandwich(product(H, D))}; });
-    base::partial(Tr, *m_phase[r]) = -base::partial(Tr, m_B);
+    Tr = mean_field::dilute_from_hill(*m_P[r], D);
+    if (!base::want_partials()) return;
+    auto const TP = product(Tr, *m_P[r]);
+    mean_field::sandwich_derivative(base::partial(Tr, m_B), TP, Tr);
+    mean_field::sandwich_derivative(base::partial(Tr, *m_P[r]), Tr, product(D, Tr), T{-1});
+    mean_field::sandwich_derivative(base::partial(Tr, *m_phase[r]), TP, Tr, T{-1});
   }
   void normalize() {
     tensor4 M;
@@ -184,8 +150,7 @@ private:
     if (!base::want_partials())
       return;
     for (std::size_t r = 0; r < m_T.size(); ++r) {
-      base::partial(m_N, *m_T[r]) =
-          differential([&](tensor4 const &H) { return tensor4{-m_fraction[r]->get() * product(product(m_N, H), m_N)}; });
+      mean_field::sandwich_derivative(base::partial(m_N, *m_T[r]), m_N, m_N, -m_fraction[r]->get());
       base::partial(m_N, *m_fraction[r]) = -product(product(m_N, *m_T[r]), m_N);
     }
   }
@@ -193,8 +158,8 @@ private:
     *m_A[r] = product(*m_T[r], m_N);
     if (!base::want_partials())
       return;
-    base::partial(*m_A[r], m_N) = differential([&](tensor4 const &H) { return product(*m_T[r], H); });
-    base::partial(*m_A[r], *m_T[r]) = differential([&](tensor4 const &H) { return product(H, m_N); });
+    mean_field::sandwich_derivative(base::partial(*m_A[r], m_N), *m_T[r], I());
+    mean_field::sandwich_derivative(base::partial(*m_A[r], *m_T[r]), I(), m_N);
   }
   void residual() {
     m_R = m_C;
@@ -205,12 +170,12 @@ private:
         continue;
       T const factor = -m_fraction[r]->get() / m_scale;
       base::partial(m_R, *m_fraction[r]) = -CA / m_scale;
-      base::partial(m_R, *m_phase[r]) = differential([&](tensor4 const &H) { return tensor4{factor * product(H, *m_A[r])}; });
-      base::partial(m_R, *m_A[r]) = differential([&](tensor4 const &H) { return tensor4{factor * product(m_phase[r]->get(), H)}; });
+      mean_field::sandwich_derivative(base::partial(m_R, *m_phase[r]), I(), *m_A[r], factor);
+      mean_field::sandwich_derivative(base::partial(m_R, *m_A[r]), m_phase[r]->get(), I(), factor);
     }
     m_R /= m_scale;
     if (base::want_partials())
-      base::partial(m_R, m_C) = identity() / m_scale;
+      mean_field::sandwich_derivative(base::partial(m_R, m_C), I(), I(), T{1} / m_scale);
   }
 
   tensor4 &m_C, &m_B, &m_N, &m_R;
@@ -220,7 +185,7 @@ private:
   std::vector<input_property<tensor4, property_traits> const *> m_phase;
   std::vector<input_property<T, property_traits> const *> m_fraction;
   std::vector<tensor4 *> m_P, m_T, m_A;
-  std::vector<typename mean_field::shape<Traits>::rule> m_rules;
+  mean_field::phase_rules<Traits> m_rules;
 };
 
 } // namespace numsim::materials

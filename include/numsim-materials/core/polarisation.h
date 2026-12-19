@@ -9,6 +9,8 @@
 #include <numbers>
 #include <span>
 #include <stdexcept>
+#include <string>
+#include "numsim-materials/core/errors.h"
 #include <utility>
 #include <vector>
 
@@ -59,23 +61,38 @@ std::size_t azimuth_count(T ratio, std::size_t minimum, std::size_t polar_points
 /// Gauss-Legendre nodes and weights on [-1, 1].
 template <typename T>
 std::vector<std::pair<T, T>> gauss_legendre(std::size_t n) {
+  if (!n || n > max_rule_nodes)
+    throw std::invalid_argument("gauss_legendre: invalid order");
   std::vector<std::pair<T, T>> points(n);
-  for (std::size_t i{0}; i < n; ++i) {
-    T x{std::cos(std::numbers::pi_v<T> * (T(i) + T{0.75}) / (T(n) + T{0.5}))}, dp{0};
-    for (int newton{0}; newton < 100; ++newton) {
-      T p0{1}, p1{x};
-      for (std::size_t k{2}; k <= n; ++k) {
-        T const p2{((2 * T(k) - 1) * x * p1 - (T(k) - 1) * p0) / T(k)};
-        p0 = p1;
-        p1 = p2;
-      }
-      dp = T(n) * (x * p1 - p0) / (x * x - 1);
-      T const dx{p1 / dp};
-      x -= dx;
-      if (std::abs(dx) <= 4 * std::numeric_limits<T>::epsilon())
-        break;
+  auto polynomial = [n](T x) {
+    T p0{1}, p1{x};
+    for (std::size_t k{2}; k <= n; ++k) {
+      T const p2{((2 * T(k) - 1) * x * p1 - (T(k) - 1) * p0) / T(k)};
+      p0 = p1;
+      p1 = p2;
     }
-    points[i] = {x, 2 / ((1 - x * x) * dp * dp)};
+    return std::pair{p1, T(n) * (x * p1 - p0) / (x * x - 1)};
+  };
+  for (std::size_t i{0}; i < (n + 1) / 2; ++i) {
+    T x{std::cos(std::numbers::pi_v<T> * (T(i) + T{0.75}) / (T(n) + T{0.5}))};
+    bool converged = false;
+    for (int step = 0; step < 100; ++step) {
+      auto const [value, derivative] = polynomial(x);
+      T const dx = value / derivative;
+      x -= dx;
+      if (!std::isfinite(x)) break;
+      if (std::abs(dx) <= 4 * std::numeric_limits<T>::epsilon()) {
+        converged = true;
+        break;
+      }
+    }
+    if (!converged) throw std::runtime_error("gauss_legendre: root iteration failed");
+    if (i == n - 1 - i) x = 0;
+    T const dp = polynomial(x).second;
+    T const weight = 2 / ((1 - x * x) * dp * dp);
+    if (!(weight > 0 && std::isfinite(weight))) throw std::runtime_error("gauss_legendre: invalid weight");
+    points[i] = {x, weight};
+    points[n - 1 - i] = {-x, weight};
   }
   return points;
 }
@@ -89,42 +106,88 @@ std::array<T, 3> azimuth_point(std::size_t m, std::size_t n, T stretch) {
   return {cu / std::sqrt(d), stretch * su / std::sqrt(d), 2 * std::numbers::pi_v<T> / T(n) * stretch / d};
 }
 
-/// P from a rule in the medium C; one 3x3 inverse per direction.
-template <typename T>
-[[nodiscard]] tmech::tensor<T, 3, 4> hill(std::span<node<T> const> rule, tmech::tensor<T, 3, 4> const &C) {
-  using tensor2 = tmech::tensor<T, 3, 2>;
-  tmech::tensor<T, 3, 4> const Ct{tmech::basis_change<tmech::sequence<1, 3, 2, 4>>(C)}; // Ct_ikjl = C_ijkl
-  tmech::tensor<T, 3, 4> X;
-  for (auto const &[xi, w] : rule) {
-    tensor2 const xx{tmech::otimes(xi, xi)};
-    tensor2 const N{tmech::inv(tensor2{tmech::dcontract(Ct, xx)})};
-    X += w * tmech::otimesu(N, xx);
+namespace detail {
+template<class T>
+using medium = tmech::tensor<T, 3, 4>;
+template<class T>
+using gradient = tmech::tensor<T, 3, 8>;
+
+/// Scale extreme magnitudes before inversion. Bound conditioning with the Frobenius norms.
+/// Do not assume a symmetric or positive definite Newton trial medium.
+template<class T>
+auto acoustic_inverse(tmech::tensor<T, 3, 2> K, std::size_t index) {
+  auto fail = [index] {
+    throw cutback_error("polarisation: singular or non-finite acoustic matrix at direction " + std::to_string(index));
+  };
+  // Keep the 3x3 determinant in range without dividing every ordinary matrix.
+  T largest{};
+  for (std::size_t i = 0; i < 9; ++i)
+    largest = std::max(largest, std::abs(K.raw_data()[i]));
+  if (!(largest > 0) || !std::isfinite(largest)) fail();
+  constexpr int threshold = std::numeric_limits<T>::max_exponent / 4;
+  bool const rescale = largest < std::ldexp(T{1}, -threshold) || largest > std::ldexp(T{1}, threshold);
+  if (rescale) K /= largest;
+  auto const det = tmech::det(K);
+  if (!std::isfinite(det) || det == 0) fail();
+  tmech::tensor<T, 3, 2> N{tmech::inv(K)};
+  constexpr T limit = T{1} / std::numeric_limits<T>::epsilon();
+  if (!(tmech::dcontract(K, K) * tmech::dcontract(N, N) < limit * limit)) fail();
+  if (rescale) {
+    N /= largest;
+    for (std::size_t i = 0; i < 9; ++i)
+      if (!std::isfinite(N.raw_data()[i])) fail();
   }
-  auto const &Is{sym_identity<T, 3>()};
-  return tmech::tensor<T, 3, 4>{tmech::dcontract(Is, tmech::tensor<T, 3, 4>{tmech::dcontract(X, Is)})};
+  return N;
 }
 
-/// Value and analytical derivative with respect to the minor-symmetric medium.
-/// For a fixed direction, G = V^T K^-1 V and dG[H] = -G : H : G.
-/// Shape and quadrature directions/weights are held fixed.
-template <typename T>
-[[nodiscard]] auto hill_with_derivative(std::span<node<T> const> rule, tmech::tensor<T, 3, 4> const& C) {
+template<bool Differentiate, class T>
+void evaluate(std::span<node<T> const> rule, medium<T> const& C, medium<T>& P, gradient<T>* dP) {
   using tensor2 = tmech::tensor<T, 3, 2>;
-  using tensor4 = tmech::tensor<T, 3, 4>;
-  using tensor8 = tmech::tensor<T, 3, 8>;
+  using tensor4 = medium<T>;
   tensor4 const Ct{tmech::basis_change<tmech::sequence<1, 3, 2, 4>>(C)};
-  tensor4 P;
-  tensor8 dP;
   auto const& Is{sym_identity<T, 3>()};
-  for (auto const& [xi, w] : rule) {
+  P.fill(0);
+  if constexpr (Differentiate) dP->fill(0);
+  for (std::size_t i = 0; i < rule.size(); ++i) {
+    auto const& [xi, w] = rule[i];
     tensor2 const xx{tmech::otimes(xi, xi)};
-    tensor2 const N{tmech::inv(tensor2{tmech::dcontract(Ct, xx)})};
-    tensor4 const X{tmech::otimesu(N, xx)};
-    tensor4 const G{tmech::dcontract(Is, tensor4{tmech::dcontract(X, Is)})};
-    P += w * G;
-    dP -= w * tmech::outer_product<tmech::sequence<1, 2, 5, 6>, tmech::sequence<7, 8, 3, 4>>(G, G);
+    auto const N = acoustic_inverse<T>(tensor2{tmech::dcontract(Ct, xx)}, i);
+    if constexpr (Differentiate) {
+      tensor4 const X{tmech::otimesu(N, xx)};
+      tensor4 const G{tmech::dcontract(Is, tensor4{tmech::dcontract(X, Is)})};
+      tensor4 const weighted{w * G};
+      P += weighted;
+      // dP_ijklmnop -= w G_ijmn G_opkl, with no major symmetry assumption.
+      tensor4 const right{tmech::basis_change<tmech::sequence<3, 4, 1, 2>>(G)};
+      *dP -= tmech::outer_product<tmech::sequence<1, 2, 5, 6>, tmech::sequence<3, 4, 7, 8>>(weighted, right);
+    } else {
+      P += w * tmech::otimesu(N, xx);
+    }
   }
-  return std::pair{P, dP};
+  if constexpr (!Differentiate)
+    P = tmech::dcontract(Is, tensor4{tmech::dcontract(P, Is)});
+}
+} // namespace detail
+
+template<class T>
+[[nodiscard]] detail::medium<T> hill(std::span<node<T> const> rule, detail::medium<T> const& C) {
+  detail::medium<T> P;
+  detail::evaluate<false, T>(rule, C, P, nullptr);
+  return P;
+}
+
+/// For fixed directions dG[H] = -G : H : G. Write into caller-owned tmech storage.
+template<class T>
+void hill_with_derivative_into(std::span<node<T> const> rule, detail::medium<T> const& C,
+                               detail::medium<T>& P, detail::gradient<T>& dP) {
+  detail::evaluate<true, T>(rule, C, P, &dP);
+}
+
+template<class T>
+[[nodiscard]] auto hill_with_derivative(std::span<node<T> const> rule, detail::medium<T> const& C) {
+  std::pair<detail::medium<T>, detail::gradient<T>> result;
+  hill_with_derivative_into<T>(rule, C, result.first, result.second);
+  return result;
 }
 
 /// The frame axes R e_i and the semi-axes by size, largest first; at most one may be infinite.

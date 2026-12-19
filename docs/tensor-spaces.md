@@ -38,7 +38,7 @@ A runtime graph system can declare its unknown explicitly:
 }
 ```
 
-This is the solver configuration, not a complete material deck: the residual-producing material `rows` must also exist and declare its output space. Legacy `kind` values `scalar`, `sym_tensor`, and `sym_tensor4` remain accepted; the tensor kinds imply minor symmetry. JSON cannot combine `kind` with `rank` or `symmetry`.
+This is the solver configuration, not a complete material deck: the residual-producing material `rows` must also exist and declare its output space. Legacy `kind` values `scalar`, `sym_tensor`, and `sym_tensor4` remain accepted; the tensor kinds imply minor symmetry. JSON cannot combine `kind` with `rank` or `symmetry`. The C++ `system_unknown` constructor converts a legacy kind immediately. Code assigning the old `.kind` member should pass the kind to the constructor or set `.tensor` directly. Picard subtracts each residual from its paired unknown, so their descriptors must match even when the total system is square.
 
 ## 2. Orthonormal coordinates and projectors
 

@@ -20,7 +20,7 @@
 #include "numsim-materials/core/polarisation.h"
 #include "numsim-materials/core/tensor_identities.h"
 #include "numsim-materials/mean_field/kernel.h"
-#include "numsim-materials/mean_field/shapes.h"
+#include "numsim-materials/mean_field/self_consistent.h"
 #include "numsim-materials/core/errors.h"
 
 namespace numsim::materials::mean_field {
@@ -160,39 +160,24 @@ public:
   using typename kernel<Traits>::value_type;
   using typename kernel<Traits>::tensor4;
   using spec = object_spec<typename base::parameter_handler>;
-  enum class reference_medium { anisotropic, isotropised };
+  using reference_medium = mean_field::reference_medium;
 
   explicit self_consistent(typename base::parameter_handler p)
-      : base(std::move(p)), m_reference(parse_reference(base::template get<std::string>("reference"))),
+      : base(std::move(p)), m_options(self_consistent_options::read(base::settings())),
         m_relaxation(base::template get<value_type>("relaxation")), m_tolerance(base::template get<value_type>("tolerance")),
-        m_max_iterations(base::template get<int>("max_iterations")), m_order(base::template get<int>("quadrature_order")),
-        m_degree(base::template get<int>("lebedev_degree")), m_quadrature(parse_quadrature(base::template get<std::string>("quadrature"))),
-        m_mapping(parse_azimuth_mapping(base::template get<std::string>("azimuth_mapping"))) {
+        m_max_iterations(base::template get<int>("max_iterations")) {
     if (!(m_relaxation > 0 && m_relaxation <= 1))
       throw std::invalid_argument("self_consistent: relaxation must lie in (0, 1]");
-    if (!(m_tolerance > 0))
+    if (!(m_tolerance > 0) || !std::isfinite(m_tolerance))
       throw std::invalid_argument("self_consistent: tolerance must be positive");
     if (m_max_iterations < 1)
       throw std::invalid_argument("self_consistent: max_iterations must be at least one");
-    if (m_quadrature != polarisation::quadrature::lebedev && (m_order < 2 || m_order > max_order))
-      throw std::invalid_argument(std::format("self_consistent: quadrature_order must lie in [2, {}], got {}", max_order, m_order));
-    if (m_quadrature == polarisation::quadrature::lebedev) {
-      try {
-        (void)lebedev::rule(static_cast<std::size_t>(m_degree));
-      } catch (std::invalid_argument const &e) {
-        throw std::invalid_argument(std::string{"self_consistent: lebedev_degree: "} + e.what());
-      }
-    }
   }
 
   static typename base::input_parameter_controller parameters() {
     typename base::input_parameter_controller para;
     required<std::map<std::string, spec>>(para, "shapes");
-    optional<std::string>(para, "reference", std::string{"anisotropic"});
-    optional<std::string>(para, "quadrature", std::string{"auto"});
-    optional<std::string>(para, "azimuth_mapping", std::string{"balanced"});
-    optional<int>(para, "quadrature_order", 12);
-    optional<int>(para, "lebedev_degree", 41);
+    self_consistent_options::declare(para);
     optional<value_type>(para, "relaxation", value_type{0.5});
     optional<value_type>(para, "tolerance", value_type{1e-10});
     optional<int>(para, "max_iterations", 100);
@@ -204,15 +189,17 @@ public:
   void bind(std::vector<std::string> const &names) override {
     auto const &shapes{base::template get<std::map<std::string, spec>>("shapes")};
     m_shapes.clear();
-    m_rules.clear();
+    m_C.reset();
+    m_rules = {};
+    m_dilute.resize(names.size());
+    m_hill.resize(m_options.reference == reference_medium::anisotropic ? names.size() : 0);
     for (auto const &n : names) {
       auto const it{shapes.find(n)};
       if (it == shapes.end())
         throw std::invalid_argument("self_consistent: no shape for phase '" + n + "'");
       m_shapes.push_back(shape_registry<Traits>().make(it->second));
-      if (m_reference == reference_medium::anisotropic)
-        m_rules.push_back(m_shapes.back()->polarisation_rule(
-            {m_quadrature, static_cast<std::size_t>(m_quadrature == polarisation::quadrature::lebedev ? m_degree : m_order), m_mapping}));
+      if (m_options.reference == reference_medium::anisotropic)
+        m_rules.add(m_shapes.back()->polarisation_rule(m_options.scheme));
     }
   }
 
@@ -223,7 +210,7 @@ public:
     if (!m_C)
       for (auto const &p : phases)
         C += p.fraction * *p.tangent;
-    std::vector<tensor4> T(phases.size());
+    auto& T = m_dilute;
     value_type residual{0};
     for (int it{0}; it < m_max_iterations; ++it) {
       dilute_in(C, phases, T);
@@ -251,11 +238,13 @@ public:
 
 private:
   /// The dilute concentrations T_r of the phases in the reference medium of C.
-  void dilute_in(tensor4 const &C, std::span<phase_view<value_type> const> phases, std::span<tensor4> T) const {
-    if (m_reference == reference_medium::anisotropic) {
-      for (auto const& [t, rule, phase] : std::views::zip(T, m_rules, phases))
-        t = tmech::inv(sym_identity<value_type, 3>() +
-                       tmech::dcontract(polarisation::hill<value_type>(rule, C), tensor4{*phase.tangent - C}));
+  void dilute_in(tensor4 const &C, std::span<phase_view<value_type> const> phases, std::span<tensor4> T) {
+    if (m_options.reference == reference_medium::anisotropic) {
+      for (std::size_t i = 0; i < phases.size(); ++i) {
+        auto const first = m_rules.first(i);
+        if (first == i) m_hill[i] = polarisation::hill<value_type>(m_rules[i], C);
+        T[i] = dilute_from_hill(m_hill[first], tensor4{*phases[i].tangent - C});
+      }
       return;
     }
     auto const [K, G]{isotropize(C)};
@@ -264,43 +253,12 @@ private:
       t = detail::dilute(shape->eshelby(poisson_ratio(K, G)), C0_inv, C0, *phase.tangent);
   }
 
-  static reference_medium parse_reference(std::string const &s) {
-    if (s == "anisotropic")
-      return reference_medium::anisotropic;
-    if (s == "isotropised")
-      return reference_medium::isotropised;
-    throw std::invalid_argument("self_consistent: unknown reference '" + s + "' (anisotropic, isotropised)");
-  }
-
-  static polarisation::quadrature parse_quadrature(std::string const &s) {
-    if (s == "auto")
-      return polarisation::quadrature::automatic;
-    if (s == "legendre")
-      return polarisation::quadrature::legendre;
-    if (s == "lebedev")
-      return polarisation::quadrature::lebedev;
-    throw std::invalid_argument("self_consistent: unknown quadrature '" + s + "' (auto, legendre, lebedev)");
-  }
-
-  static polarisation::azimuth_mapping parse_azimuth_mapping(std::string const &s) {
-    if (s == "none")
-      return polarisation::azimuth_mapping::none;
-    if (s == "balanced")
-      return polarisation::azimuth_mapping::balanced;
-    if (s == "flat_weight")
-      return polarisation::azimuth_mapping::flat_weight;
-    throw std::invalid_argument("self_consistent: unknown azimuth_mapping '" + s + "' (none, balanced, flat_weight)");
-  }
-
-  static constexpr int max_order{64}; ///< ~1.8e5 directions per phase at aspect ratio 1000
-
-  reference_medium m_reference;
+  self_consistent_options m_options;
   value_type m_relaxation, m_tolerance;
-  int m_max_iterations, m_order, m_degree;
-  polarisation::quadrature m_quadrature;
-  polarisation::azimuth_mapping m_mapping;
+  int m_max_iterations;
   std::vector<std::unique_ptr<shape<Traits>>> m_shapes;
-  std::vector<typename shape<Traits>::rule> m_rules; ///< polarisation rules of the anisotropic reference
+  phase_rules<Traits> m_rules;
+  std::vector<tensor4> m_dilute, m_hill;
   std::optional<tensor4> m_C; ///< the last converged medium: a warm start, not history
 };
 

@@ -30,4 +30,20 @@ TEST(PolarisationDerivative, MatchesActualDiscreteRule) {
     EXPECT_LT(tmech::norm(tensor4{fd - expected}), 1e-9) << col;
   }
 }
+
+TEST(PolarisationDerivative, InvalidAcousticMatricesGiveCutbacksAtAnyScale) {
+  auto const rule = nm::polarisation::lebedev<double>({1, 1, 1}, tmech::tensor<double, 3, 2>{tmech::eye<double, 3, 2>()}, 3);
+  tensor4 C;
+  EXPECT_THROW((void)nm::polarisation::hill<double>(rule, C), nm::cutback_error);
+  EXPECT_THROW((void)nm::polarisation::hill_with_derivative<double>(rule, C), nm::cutback_error);
+  C = nm::sym_identity<double, 3>();
+  C(0, 0, 0, 0) = 1e-20;
+  EXPECT_THROW((void)nm::polarisation::hill<double>(rule, C), nm::cutback_error);
+  for (double scale : {1e-120, 1e120}) {
+    C = scale * nm::sym_identity<double, 3>();
+    auto const P = nm::polarisation::hill<double>(rule, C);
+    EXPECT_NEAR(P(0, 0, 0, 0) * scale, 1. / 3, 1e-14);
+  }
+}
+
 } // namespace

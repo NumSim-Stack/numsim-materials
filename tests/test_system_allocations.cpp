@@ -161,3 +161,49 @@ TEST(SystemAllocations, APlasticUpdateWithADerivativeAllocatesNothing) {
   j2_system sys;
   EXPECT_EQ(sys.allocations(shear(0.4)), 0u);
 }
+
+namespace {
+class tensor_row final : public nm::material_base<tensor_row, policy> {
+  using base = nm::material_base<tensor_row, policy>;
+  t2& r;
+  nm::input_property<t2, nm::property_traits> const &x, &strain;
+
+public:
+  template<class... Args>
+  explicit tensor_row(Args&&... args)
+      : base(std::forward<Args>(args)...), r(base::add_output<t2>("r")),
+        x(base::add_input<t2>("system", "x")), strain(base::add_input<t2>("stepper", "strain")) {
+    base::add_callback(&tensor_row::compute, r).reads(x, strain).partials(r, x, strain);
+  }
+  void compute() {
+    r = x.get() - strain.get();
+    if (base::want_partials()) {
+      base::partial(r, x) = nm::sym_identity<T, 3>();
+      base::partial(r, strain) = -nm::sym_identity<T, 3>();
+    }
+  }
+};
+} // namespace
+
+TEST(SystemAllocations, TensorJacobianAndImplicitFoldReuseTheirBlocks) {
+  ctx_type ctx;
+  auto& src = add<nm::external_strain_source<policy>>(ctx, "stepper");
+  add<nm::residual_system<policy>>(ctx, "system",
+      {{"unknowns", std::vector<nm::system_unknown>{{"x", nm::unknown_kind::sym_tensor}}},
+       {"equations", std::vector<nm::system_equation>{{"row::r", "x"}}}});
+  add<tensor_row>(ctx, "row");
+  ctx.finalize();
+  src.bind(t2{}, shear(0.1));
+  ctx.update();
+  (void)ctx.derivative<t4>("system", "x", "stepper", "strain");
+  ctx.update();
+  auto const before = numsim_test::new_calls();
+  numsim_test::eigen_allocations = 0;
+  Eigen::internal::set_is_malloc_allowed(false);
+  ctx.update();
+  (void)ctx.derivative<t4>("system", "x", "stepper", "strain");
+  Eigen::internal::set_is_malloc_allowed(true);
+  auto const calls = numsim_test::new_calls() - before;
+  EXPECT_EQ(calls, 0u);
+  EXPECT_EQ(numsim_test::eigen_allocations, 0u);
+}
