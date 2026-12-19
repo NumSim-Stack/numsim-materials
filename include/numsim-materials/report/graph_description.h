@@ -11,9 +11,9 @@ namespace numsim::materials::report {
 
 /// describe_graph of a report's model as JSON, with each material's type and parameters as used.
 template <typename Traits>
-nlohmann::json describe_graph(nlohmann::json const &doc) {
+nlohmann::json describe_graph(nlohmann::json const &doc, nlohmann::json* defaults = nullptr) {
   using nlohmann::json;
-  case_model<Traits> model(doc);
+  case_model<Traits> model(doc, defaults);
   auto &factory{object_store<Traits>::factory_type::instance()};
   auto out = json::array();
   for (auto const &d : materials::describe_graph(model.context())) {

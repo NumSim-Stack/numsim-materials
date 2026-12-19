@@ -26,6 +26,12 @@ if(NUMSIM_MATERIALS_BUILD_TESTS)
   endfunction()
   material_report_exit_test(usage 2 "" -DMATCH=usage)
   material_report_exit_test(converged 0 "${_cli}/elastic.json|${_cli_out}/converged")
+  material_report_exit_test(unknown_material_parameter 2 "${_cli}/unknown_material_parameter.json|${_cli_out}/unknown_material_parameter"
+                            "-DMATCH=unknown parameter 'colour'.*schema parameters.*material"
+                            -DABSENT=${_cli_out}/unknown_material_parameter/resolved.json)
+  material_report_exit_test(defaulted_parameters 0 "${_cli}/elastic.json|${_cli_out}/defaulted_parameters"
+                            -DFILE=${_cli_out}/defaulted_parameters/resolved.json
+                            [=[-DFILE_MATCH="elastic"[^"]*"strain_property"]=])
   material_report_exit_test(not_converged 1 "${_cli}/no_iterations.json|${_cli_out}/not_converged" "-DMATCH=did not converge")
   material_report_exit_test(unwritable_directory 2 "${_cli}/elastic.json|${_cli}/elastic.json/out")
   material_report_exit_test(bad_name 2 "${_cli}/bad_name.json|${_cli_out}/bad_name" "-DMATCH=no file name")

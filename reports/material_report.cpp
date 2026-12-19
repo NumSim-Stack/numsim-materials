@@ -117,9 +117,9 @@ bool run(nlohmann::json const &doc, std::filesystem::path const &out) {
 
   auto resolved = doc;
   resolved["defaulted_parameters"] = nlohmann::json::object();
-  r::case_model<policy> provenance{doc, &resolved["defaulted_parameters"]};
+  auto graph = r::describe_graph<policy>(doc, &resolved["defaulted_parameters"]);
   std::filesystem::create_directories(out);
-  for (auto const &[name, content] : {std::pair{"resolved.json", resolved}, std::pair{"graph.json", r::describe_graph<policy>(doc)}}) {
+  for (auto const &[name, content] : {std::pair{"resolved.json", resolved}, std::pair{"graph.json", graph}}) {
     auto file{open_out(out / name)};
     file << content.dump(2) << "\n";
     file.flush();

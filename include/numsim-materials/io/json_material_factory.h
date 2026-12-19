@@ -2,6 +2,7 @@
 #define JSON_MATERIAL_FACTORY_H
 
 #include <algorithm>
+#include <functional>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -18,6 +19,7 @@ namespace numsim::materials {
 
 struct json_creation_options {
   bool reject_unknown_keys{false};
+  /// Report the sorted names of applied defaults for each created material.
   std::function<void(std::string const&, std::vector<std::string> const&)> defaults;
 };
 
@@ -134,6 +136,7 @@ material_interface<Traits>& create_from_json(
       std::vector<std::string> names;
       for (auto const& [key, parameter] : schema)
         if (!adapter::contains(json, key) && params.contains(key)) names.push_back(key);
+      std::ranges::sort(names);
       options.defaults(params.template get<std::string>("name"), names);
     }
     return ctx.create(type_name, params);
@@ -151,19 +154,9 @@ namespace detail {
 template<typename Traits, typename JsonType>
 material_interface<Traits>& create_expanded(material_context<Traits>& ctx, const JsonType& json,
                                             const std::string& type, const std::string& where, json_creation_options const& options) {
-  if (options.reject_unknown_keys && type == "orientation_phases") {
-    static const std::unordered_set<std::string> keys{
-      "type", "name", "kernel", "strain_source", "matrix", "matrix_stress", "fraction_source",
-      "orientation", "per_direction", "stress", "precision", "phase", "fraction_property",
-      "matrix_tangent", "tangent", "localisation", "matrix_used_tangent", "tolerance", "max_passes"};
-    json_adapter<JsonType>::for_each_key(json, [&](std::string const& key) {
-      if (!keys.contains(key))
-        throw std::invalid_argument("unknown parameter '" + key + "' in orientation_phases" + where);
-    });
-  }
   std::vector<JsonType> entries;
   try {
-    entries = json_expansion_registry<JsonType>::instance().expand(type, json);
+    entries = json_expansion_registry<JsonType>::instance().expand(type, json, options.reject_unknown_keys);
   } catch (const std::invalid_argument& e) {
     throw std::invalid_argument(std::string{e.what()} + where);
   }

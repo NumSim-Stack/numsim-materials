@@ -1,6 +1,7 @@
 #ifndef NUMSIM_MATERIALS_JSON_EXPANSIONS_H
 #define NUMSIM_MATERIALS_JSON_EXPANSIONS_H
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <stdexcept>
@@ -24,18 +25,28 @@ public:
     return registry;
   }
 
-  json_expansion_registry &add(std::string type, expand_fn fn) {
-    m_expansions.insert_or_assign(std::move(type), std::move(fn));
+  json_expansion_registry &add(std::string type, expand_fn fn, std::vector<std::string> keys = {}) {
+    m_expansions.insert_or_assign(std::move(type), expansion{std::move(fn), std::move(keys)});
     return *this;
   }
 
   [[nodiscard]] bool contains(std::string const &type) const { return m_expansions.contains(type); }
 
-  [[nodiscard]] std::vector<JsonType> expand(std::string const &type, JsonType const &entry) const {
+  [[nodiscard]] std::vector<JsonType> expand(std::string const &type, JsonType const &entry,
+                                                  bool reject_unknown_keys = false) const {
     auto const it{m_expansions.find(type)};
     if (it == m_expansions.end())
       throw std::invalid_argument("json_expansion_registry: no expansion '" + type + "'");
-    return it->second(entry);
+    auto const &[fn, keys] = it->second;
+    if (reject_unknown_keys) {
+      if (keys.empty())
+        throw std::invalid_argument("strict JSON validation requires a list of input keys for expansion '" + type + "'");
+      json_adapter<JsonType>::for_each_key(entry, [&](std::string const& key) {
+        if (key != "type" && !std::ranges::contains(keys, key))
+          throw std::invalid_argument("unknown parameter '" + key + "' in " + type);
+      });
+    }
+    return fn(entry);
   }
 
   [[nodiscard]] std::vector<std::string> registered_types() const {
@@ -46,9 +57,19 @@ public:
   }
 
 private:
-  json_expansion_registry() { add("orientation_phases", &expand_orientation_phases<JsonType>); }
+  struct expansion {
+    expand_fn fn;
+    std::vector<std::string> keys;
+  };
 
-  std::map<std::string, expand_fn> m_expansions;
+  json_expansion_registry() {
+    add("orientation_phases", &expand_orientation_phases<JsonType>,
+        {"name", "kernel", "strain_source", "matrix", "matrix_stress", "fraction_source",
+         "orientation", "per_direction", "stress", "precision", "phase", "fraction_property",
+         "matrix_tangent", "tangent", "localisation", "matrix_used_tangent", "tolerance", "max_passes"});
+  }
+
+  std::map<std::string, expansion> m_expansions;
 };
 
 } // namespace numsim::materials
