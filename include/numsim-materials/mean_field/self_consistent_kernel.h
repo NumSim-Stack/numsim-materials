@@ -1,6 +1,7 @@
 #ifndef NUMSIM_MATERIALS_SELF_CONSISTENT_KERNEL_H
 #define NUMSIM_MATERIALS_SELF_CONSISTENT_KERNEL_H
 
+#include "numsim-materials/core/initial_guess_cache.h"
 #include "numsim-materials/core/material_context.h"
 #include "numsim-materials/materials/self_consistent_residual.h"
 #include "numsim-materials/mean_field/kernel.h"
@@ -19,7 +20,7 @@ namespace numsim::materials::mean_field {
 /// Global homogenisation and local strain localisation use the same private
 /// graph. Only phase data cross the kernel boundary, never constitutive history.
 template<class Traits>
-class self_consistent final : public kernel_base<self_consistent<Traits>, Traits> {
+class self_consistent final : public kernel_base<self_consistent<Traits>, Traits>, public initial_guess_cache {
   using base = kernel_base<self_consistent<Traits>, Traits>;
   using T = typename Traits::value_type;
   using tensor = typename kernel<Traits>::tensor4;
@@ -127,6 +128,8 @@ class self_consistent final : public kernel_base<self_consistent<Traits>, Traits
     void evaluate(std::span<phase_view<T> const> inputs, std::span<tensor> out) {
       tensor voigt;
       for (std::size_t i = 0; i < inputs.size(); ++i) {
+        if (!inputs[i].tangent)
+          throw std::invalid_argument("self_consistent: missing phase tangent at index " + std::to_string(i));
         phases[i]->C = *inputs[i].tangent;
         phases[i]->fraction = inputs[i].fraction;
         voigt += inputs[i].fraction * *inputs[i].tangent;
@@ -177,6 +180,10 @@ public:
   }
 
   [[nodiscard]] kernel_needs needs() const noexcept override { return {true, false}; }
+  void discard_initial_guess() noexcept override {
+    if (m_graph)
+      m_graph->previous.reset();
+  }
   void bind(std::vector<std::string> const &names) override {
     m_graph = std::make_unique<graph>(names, base::settings());
   }

@@ -101,11 +101,14 @@ or orientations the Mori–Tanaka tangent loses its major symmetry — a propert
 
 ### Self-consistent
 
+See the [UML diagrams](scs-uml/README.md) for kernel ownership, solver control flow and phase updates.
+
 **Migrating an existing deck.** A kernel without `reference` now integrates the anisotropic medium.
 The previous implementation combined an isotropic Eshelby tensor with the full reference stiffness.
 Both new choices use one consistent medium, so recheck calibrated results, especially for elongated inclusions.
 For the inexpensive analytical Picard path, select `"reference": "isotropised"`. Custom shapes that implement
-only `eshelby()` still work on this path. The graph residual and anisotropic kernel require `polarisation_rule()`.
+only `eshelby()` work for both isotropised methods, including the standalone graph residual.
+The anisotropic reference requires `polarisation_rule()`.
 Elastic phase tangents need both minor symmetries. The graph rejects `none` and major-only producers at finalization.
 
 The global composite and `mean_field_strain` both accept the same `self_consistent` kernel. At binding it builds a private property graph with one input node per phase, a `self_consistent_residual` and a rank-four, minor-symmetric system unknown. Each call supplies the current phase tangents and fractions and returns the converged concentration tensors. The surrounding material still owns the stress calculation and phase histories.
@@ -119,7 +122,7 @@ The global composite and `mean_field_strain` both accept the same `self_consiste
 
 - `"method": "picard"` is the default. It takes relaxed fixed-point steps with `relaxation` in (0, 1], default 0.5. The private Picard graph omits derivative storage.
 - `"method": "newton"` takes full Newton steps with the analytical Jacobian assembled by the graph. The Picard relaxation setting has no effect on Newton. The gradient here is the derivative of the residual.
-- Both methods start at Voigt on first use and seed later solves with the last converged effective stiffness, accounting for changes to the Voigt estimate. Both require ‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance`. The limit `max_iterations` counts residual evaluations, including the first. Failure raises a cutback and preserves the previous successful seed.
+- Both methods start at Voigt on first use and seed later solves with the last converged effective stiffness, accounting for changes to the Voigt estimate. Both require ‖ℂ_new − ℂ‖ / ‖ℂ_new‖ ≤ `tolerance`. The limit `max_iterations` counts residual evaluations, including the first. An inner solve failure raises a cutback and preserves the previous successful seed. Reverting the outer context, restoring a checkpoint or loading saved state clears the seed. This keeps independent UMAT calls on the same thread isolated.
 - For a nonlinear local composite the inner SCS solve treats phase tangents as fixed. The outer material passes still update local strains, constitutive state and phase tangents until those agree.
 
 Shapes are `sphere`, `cylinder` (`direction`), `spheroid` (`aspect_ratio`, `direction`) and `ellipsoid` (`semi_axes`). The reference selects the polarisation strategy for both solvers. Custom shapes need a polarisation rule for anisotropic media. For isotropised media they only need the analytical fixed-shape Eshelby law described below.
@@ -183,7 +186,7 @@ fibres of equal Poisson's ratio both give the rule of mixtures along the fibres.
 The automatic sphere rule uses 1,015 directions. The tilted-sphere convergence results above motivate
 degree 77 for a general medium. Compare a cheaper explicit degree against it for your own material.
 
-The `scs_first` benchmark measures the first kernel solve after binding. The [validation study](scs-validation/README.md) compares both methods on an explicit graph with full steps and a fixed Voigt seed.
+The `scs_first` benchmark measures the first kernel solve after binding for both methods. Its arguments identify the aspect ratio, reference (1 for isotropised) and method (1 for Newton). The [validation study](scs-validation/README.md) compares both methods on an explicit graph with full steps and a fixed Voigt seed.
 
 The `scs_hill` benchmark isolates the cost of the value and full tmech derivative at degrees 41 and 77.
 A singular or nonfinite acoustic matrix raises a cutback with the zero-based direction index.

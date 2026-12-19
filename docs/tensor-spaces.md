@@ -132,7 +132,7 @@ For symmetric rank-two tensors this is
 \Pi_{ij\,kl}=\tfrac{1}{2}(\delta_{ik}\delta_{jl}+\delta_{il}\delta_{jk}).
 ```
 
-For fourth-order tensors the corresponding projector is rank eight and follows the selected permutation orbits. The graph uses these identities for seed derivatives. For major and combined symmetry, the direct-seed path explicitly contracts the supplied partial with the seed projector, avoiding the former shortcut that simply copied the partial. Legacy full/minor direct paths retain their existing canonical-partial convention.
+For fourth-order tensors the corresponding projector is rank eight and follows the selected permutation orbits. A derivative with respect to the property itself returns that projector. For other requested derivatives the graph applies the seed projector once to the final result by packing and unpacking each row. This works for minor, major and combined symmetry. Newton and implicit solves already project their blocks during coordinate packing, avoiding a dense rank-eight contraction at each direct seed.
 
 Packing a derivative uses `pack_derivative()` to compute $`E_R^T J E_C`$. Unpacking uses `unpack_derivative()` to compute $`E_R J_c E_C^T`$. Unpacking therefore returns the canonical full representation on the declared spaces, not arbitrary components outside them. Full derivative storage places output indices first; packed matrices use column-major storage.
 

@@ -28,6 +28,7 @@
 #include "numsim-materials/core/derivative_kernels.h"
 #include "numsim-materials/core/derivatives.h"
 #include "numsim-materials/core/errors.h"
+#include "numsim-materials/core/initial_guess_cache.h"
 #include "numsim-materials/core/property_traits.h"
 #include "numsim-materials/core/property.h"
 #include "numsim-materials/core/history_property.h"
@@ -114,6 +115,10 @@ public:
     route_to_writers(interfaces);
     index_partials(interfaces);
     plan_systems();
+    m_initial_guesses.clear();
+    for (auto* mat : interfaces)
+      if (auto* cache = dynamic_cast<initial_guess_cache*>(mat))
+        m_initial_guesses.push_back(cache);
   }
 
   /// Run the callbacks still to run, in topological order: a constant one only until it has run. A residual system
@@ -201,8 +206,15 @@ public:
       hp->commit();
   }
 
+  /// Host resets can switch integration points even when no history is stored.
+  void discard_initial_guesses() noexcept {
+    for (auto* cache : m_initial_guesses)
+      cache->discard_initial_guess();
+  }
+
   /// Restores the history and clears a failed update.
   void revert() {
+    discard_initial_guesses();
     m_failed = false;
     for (auto* hp : m_history_properties)
       hp->revert();
@@ -210,6 +222,7 @@ public:
 
   /// revert() of the histories a callback fills: host-bound ones keep their new value.
   void revert_produced() {
+    discard_initial_guesses();
     m_failed = false;
     for (auto* hp : m_history_properties)
       if (!m_host_bound.contains(hp))
@@ -246,6 +259,7 @@ public:
       throw std::logic_error("restore(): the checkpoint was taken from another context");
     if (cp.m_bytes.size() != m_history_properties.size())
       throw std::logic_error("restore(): the checkpoint holds a different number of history properties");
+    discard_initial_guesses();
     m_failed = true; // a throw while deserializing leaves the history partly restored
     for (auto const& [hp, bytes] : std::views::zip(m_history_properties, cp.m_bytes)) {
       std::istringstream in{bytes};
@@ -901,9 +915,9 @@ private:
       gather(s, s.R);
       auto const norm{!s.R.allFinite() ? std::numeric_limits<value_type>::quiet_NaN()
                       : s.control ? s.control->residual_norm() : s.R.template lpNorm<Eigen::Infinity>()};
-      if (std::isfinite(norm) && norm <= *d.tolerance)
+      if (norm >= 0 && std::isfinite(norm) && norm <= *d.tolerance)
         return;
-      if (it >= limit || !std::isfinite(norm))
+      if (it >= limit || norm < 0 || !std::isfinite(norm))
         throw cutback_error(d.own_residual ? std::format("'{}' did not reach {:g} in {} pass{} (last {:g})", s.name, *d.tolerance, it + 1,
                                                          it == 0 ? "" : "es", norm)
                                            : std::format("system '{}' did not reach {:g} in {} iteration{} (last |R| {:g})", s.name,
@@ -922,6 +936,8 @@ private:
     case system_method::newton: jacobian(s); break;
     case system_method::newton_fd: jacobian_by_differences(s, callbacks); break;
     }
+    if (!s.J.allFinite())
+      throw cutback_error(std::format("system '{}': non-finite Jacobian at iteration {}", s.name, it));
     s.lu.compute(s.J);
     s.dx = s.lu.solve(s.R);
     if (!s.dx.allFinite())
@@ -943,14 +959,17 @@ private:
       run(callbacks);
       auto const R{r};
       auto const norm{s.control && std::isfinite(R) ? s.control->residual_norm() : std::abs(R)};
-      if (norm <= *d.tolerance && std::isfinite(norm))
+      if (norm >= 0 && norm <= *d.tolerance && std::isfinite(norm))
         return;
-      if (it >= *d.max_iter || !std::isfinite(norm))
+      if (it >= *d.max_iter || norm < 0 || !std::isfinite(norm))
         throw cutback_error(std::format("system '{}' did not reach {:g} in {} iteration{} (last |R| {:g})", s.name, *d.tolerance, it,
                                         it == 1 ? "" : "s", norm));
       auto dx{s.relaxation * R};
       if (d.method == system_method::newton) {
-        dx = R / (s.dr_dx ? (fill_jacobian(s), *s.dr_dx) : (jacobian(s), s.J(0, 0)));
+        auto const J{s.dr_dx ? (fill_jacobian(s), *s.dr_dx) : (jacobian(s), s.J(0, 0))};
+        if (!std::isfinite(J) || J == 0)
+          throw cutback_error(std::format("system '{}': the Jacobian is singular at iteration {}", s.name, it));
+        dx = R / J;
       } else if (d.method == system_method::newton_fd) {
         auto const h{std::sqrt(std::numeric_limits<value_type>::epsilon()) * (x != 0 ? std::abs(x) : value_type{1})};
         auto const xh{x + h};
@@ -961,8 +980,11 @@ private:
           u = x;
           throw;
         }
-        dx = R / ((r - R) / (xh - x));
+        auto const J{(r - R) / (xh - x)};
         u = x;
+        if (!std::isfinite(J) || J == 0)
+          throw cutback_error(std::format("system '{}': the Jacobian is singular at iteration {}", s.name, it));
+        dx = R / J;
       }
       if (!std::isfinite(dx))
         throw cutback_error(std::format("system '{}': the Jacobian is singular at iteration {}", s.name, it));
@@ -1125,7 +1147,8 @@ private:
         if (s->unknown_values[i].layout.descriptor() != s->residual_values[i].layout.descriptor())
           throw std::logic_error(describe(*s) + ": Picard needs matching tensor spaces for " +
                                  prop_key(s->unknowns[i]->traits().id) + " and " + prop_key(s->residuals[i]->traits().id));
-    s->scalar = s->width == 1 && s->height == 1;
+    s->scalar = s->unknown_values.size() == 1 && s->residual_values.size() == 1 &&
+                s->unknown_values.front().scalar && s->residual_values.front().scalar;
     s->R.resize(s->height);
     s->R_fd.resize(s->height);
     s->dx.resize(s->width);
@@ -1376,7 +1399,6 @@ private:
     std::vector<std::unique_ptr<value_holder>> dx; ///< dx/dp per unknown
     derivatives::scale_kernel<value_type> scale{nullptr}; ///< of a scalar system: dx/dp = -(1 / J) B
     matrix J, B, dx_dp;             ///< in tensor-space coordinates for the LU, unless the system is scalar
-    space seed_space{};
     Eigen::PartialPivLU<matrix> lu;
     std::vector<derivative_op> ops; ///< D[node][p] += D[node][x] dx/dp
   };
@@ -1387,7 +1409,7 @@ private:
     std::vector<const property_base*> targets;
     std::vector<std::optional<std::size_t>> target_nodes;
     std::vector<std::size_t> seed_ranks;
-    std::vector<space> seed_spaces;
+    std::optional<space> seed_space; ///< only a requested derivative needs a seed projector
     std::vector<std::size_t> ranks;          ///< per node
     std::vector<std::vector<value_holder*>> D; ///< null: zero
     std::vector<std::unique_ptr<value_holder>> values;
@@ -1428,6 +1450,18 @@ private:
     try {
       accumulate(plan);
       fold(plan);
+      // A chain D times the seed projector E E^T needs just one projection
+      // at its public boundary. LU blocks already apply E when packing.
+      auto const target{plan.target_nodes.front()};
+      auto const& seed{*plan.seed_space};
+      if (target && *target != 0 && seed.width() != seed.size()) {
+        auto* row{plan.slot->data()};
+        std::array<value_type, derivatives::full_size<Traits::Dim>(4)> packed;
+        for (auto n{derivatives::full_size<Traits::Dim>(plan.ranks[*target])}; n != 0; --n, row += seed.size()) {
+          seed.pack(row, packed.data());
+          seed.unpack(packed.data(), row);
+        }
+      }
     } catch (...) {
       if (plan.slot) // no half-folded derivative
         plan.slot->fill(std::numeric_limits<value_type>::quiet_NaN());
@@ -1538,6 +1572,7 @@ private:
 
     std::vector<const property_base*> targets{target};
     std::vector<std::pair<const property_base*, std::size_t>> seeds{{seed, seed_rank}};
+    auto layout{space_of(seed, seed_rank)};
     std::vector<system_fold> folds;
     for (auto* s : passed) {
       system_fold f;
@@ -1551,8 +1586,7 @@ private:
       if (s->scalar)
         f.scale = derivatives::scale_kernel_for<value_type, Traits::Dim>(seed_rank);
       if (!s->scalar) {
-        f.seed_space = space_of(seed, seed_rank);
-        auto const p{static_cast<Eigen::Index>(f.seed_space.width())};
+        auto const p{static_cast<Eigen::Index>(layout.width())};
         f.J = matrix::Zero(s->height, s->width);
         f.B = matrix::Zero(s->height, p);
         f.dx_dp = matrix::Zero(s->width, p);
@@ -1562,6 +1596,7 @@ private:
     }
     auto plan{plan_columns(std::move(targets), seeds, up, what)};
     plan.seed = seed;
+    plan.seed_space.emplace(std::move(layout));
     plan.folds = std::move(folds);
     for (auto& f : plan.folds) {
       auto const later{f.first_target + f.system->residuals.size()};
@@ -1584,7 +1619,6 @@ private:
     for (auto const& [seed, rank] : seeds) {
       node.emplace(seed, plan.seed_ranks.size());
       plan.seed_ranks.push_back(rank);
-      plan.seed_spaces.push_back(space_of(seed, rank));
     }
     plan.ranks = plan.seed_ranks;
     for (auto const* prop : m_property_execution_order | std::views::filter([&](auto* p) { return up.contains(p) && !node.contains(p); })) {
@@ -1677,11 +1711,6 @@ private:
       }
       return plan.D[k][j];
     }};
-    auto const identity{[&](std::size_t j) {
-      if (!plan.D[j][j])
-        plan.seed_spaces[j].identity(buffer(j, j)->data());
-      return plan.D[j][j];
-    }};
     std::vector<std::vector<char>> reached(nodes, std::vector<char>(seeds, 0)), written(nodes, std::vector<char>(seeds, 0));
     for (std::size_t j{0}; j < seeds; ++j) // the seeds' own D: the identity
       reached[j][j] = written[j][j] = 1;
@@ -1693,10 +1722,7 @@ private:
         reached[step.out][j] = written[step.out][j] = 1;
         auto const a{plan.ranks[step.out]}, s{plan.seed_ranks[j]};
         auto* out{buffer(step.out, j)};
-        auto const symmetry{plan.seed_spaces[j].descriptor().symmetry};
-        bool const project_seed{symmetry == tensor_symmetry::major || symmetry == tensor_symmetry::minor_major};
-        if (step.in == j && project_seed) (void)identity(j);
-        if (step.in == j && !project_seed)
+        if (step.in == j)
           plan.ops.push_back({derivatives::seed_kernel_for<value_type, Traits::Dim>(a, s, assign), step.block->object(), nullptr, out->object()});
         else
           plan.ops.push_back({derivatives::step_kernel_for<value_type, Traits::Dim>(a, plan.ranks[step.in], s, assign), step.block->object(),
@@ -1722,7 +1748,13 @@ private:
       for (auto const k : f.nodes)
         for (std::size_t u{0}; u < s.unknowns.size(); ++u) {
           auto const j{f.first_seed + u};
-          auto* dx{k == j ? identity(j) : (reached[k][j] ? plan.D[k][j] : nullptr)};
+          // The unknown itself takes the already unpacked dx/dp directly.
+          if (k == j) {
+            f.ops.push_back({derivatives::seed_kernel_for<value_type, Traits::Dim>(s.ranks[u], plan.seed_ranks[0], false),
+                             f.dx[u]->object(), nullptr, zeroed(k)->object()});
+            continue;
+          }
+          auto* dx{reached[k][j] ? plan.D[k][j] : nullptr};
           if (!dx)
             continue;
           f.ops.push_back({derivatives::step_kernel_for<value_type, Traits::Dim>(plan.ranks[k], s.ranks[u], plan.seed_ranks[0], false),
@@ -1730,7 +1762,7 @@ private:
         }
     }
     if (target_node == 0) // the seed itself: its identity, written into the target
-      identity(0);
+      plan.seed_space->identity(buffer(0, 0)->data());
   }
 
   /// The ranks the kernels cast the values to: each partial's against its nodes, each system's against its seeds.
@@ -1776,7 +1808,10 @@ private:
         if (!node)
           throw singular();
         auto& dx{*f.dx.front()};
-        f.scale(value_type{-1} / *plan.D[*node][f.first_seed]->data(), plan.D[*node][0]->object(), dx.object());
+        auto const J{*plan.D[*node][f.first_seed]->data()};
+        if (!std::isfinite(J) || J == 0)
+          throw singular();
+        f.scale(value_type{-1} / J, plan.D[*node][0]->object(), dx.object());
         if (!std::all_of(dx.data(), dx.data() + derivatives::full_size<Traits::Dim>(p_rank), [](value_type v) { return std::isfinite(v); }))
           throw singular();
       } else {
@@ -1786,8 +1821,10 @@ private:
           if (auto const node{plan.target_nodes[f.first_target + i]}) {
             for (std::size_t u{0}; u < s.unknowns.size(); ++u)
               pack_block(f.J, s.rows[i], s.columns[u], s.residual_values[i].layout, s.unknown_values[u].layout, plan.D[*node][f.first_seed + u]->data());
-            pack_block(f.B, s.rows[i], 0, s.residual_values[i].layout, f.seed_space, plan.D[*node][0]->data());
+            pack_block(f.B, s.rows[i], 0, s.residual_values[i].layout, *plan.seed_space, plan.D[*node][0]->data());
           }
+        if (!f.J.allFinite())
+          throw singular();
         f.lu.compute(f.J);
         f.dx_dp = f.lu.solve(f.B);
         if (!f.dx_dp.allFinite())
@@ -1795,7 +1832,7 @@ private:
         f.dx_dp = -f.dx_dp;
         for (std::size_t u{0}; u < s.unknowns.size(); ++u) {
           auto const& layout{s.unknown_values[u].layout};
-          layout.unpack_derivative(f.seed_space, &f.dx_dp(s.columns[u], 0), f.dx[u]->data(),
+          layout.unpack_derivative(*plan.seed_space, &f.dx_dp(s.columns[u], 0), f.dx[u]->data(),
                                    static_cast<std::size_t>(f.dx_dp.outerStride()));
         }
       }
@@ -1847,6 +1884,7 @@ private:
   mutable std::unordered_map<const property_base*, std::unordered_set<property_base*>> m_upstream; ///< upstream_of() cache
   std::unordered_set<const property_base*> m_unread;                             ///< on-demand outputs no material reads
   std::unordered_set<const property_base*> m_stateful;                           ///< outputs declared stateful()
+  std::vector<initial_guess_cache*> m_initial_guesses;
   std::vector<property_base*> m_history_properties;
   using declaration = typename material_interface_type::constant_declaration;
   std::unordered_set<const property_base*> m_constant;

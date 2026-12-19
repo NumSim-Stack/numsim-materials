@@ -484,6 +484,16 @@ TEST(MeanFieldKernels, SelfConsistentThrowsWhenItDoesNotConverge) {
   EXPECT_THROW(concentrations(*k, ph), nm::umat::cutback_error);
 }
 
+TEST(MeanFieldKernels, SelfConsistentRejectsMissingTangent) {
+  two_phases ph;
+  auto k = make("self_consistent", self_consistent_parameters());
+  auto inputs = ph.views();
+  inputs[1].tangent = nullptr;
+  std::array<tensor4, 2> A;
+  EXPECT_THROW(k->concentrations(inputs, A), std::invalid_argument);
+  expect_partition(concentrations(*k, ph));
+}
+
 TEST(MeanFieldKernels, SelfConsistentNeedsAShapePerPhase) {
   PH p;
   p.insert<std::map<std::string, spec>>("shapes", {{"matrix", spec{"sphere", {}}}});
@@ -550,6 +560,7 @@ TEST(MeanFieldKernels, AnalyticalOnlyShapeRemainsUsable) {
 
 TEST(MeanFieldKernels, IdenticalRulesShareOnlyWithinOneBinding) {
   mf::phase_rules<policy> rules;
+  EXPECT_THROW(rules.add({}), std::invalid_argument);
   tmech::tensor<T, 3, 2> const R{tmech::eye<T, 3, 2>()};
   auto sphere = nm::polarisation::lebedev<T>({1, 1, 1}, R, 41);
   rules.add(sphere);

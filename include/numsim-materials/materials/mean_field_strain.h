@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <tmech/tmech.h>
+#include "numsim-materials/core/initial_guess_cache.h"
 #include "numsim-materials/core/material_base.h"
 #include "numsim-materials/core/parameter_helpers.h"
 #include "numsim-materials/core/object_spec.h"
@@ -26,7 +27,7 @@ namespace numsim::materials {
 /// Parameters: "strain_source" (history "strain"), "phases" (phase nodes, the matrix first), "kernel"
 /// {"type": voigt | reuss | hill | dilute | mori_tanaka | self_consistent, ...} (the global composite's).
 template <typename Traits>
-class mean_field_strain final : public material_base<mean_field_strain<Traits>, Traits> {
+class mean_field_strain final : public material_base<mean_field_strain<Traits>, Traits>, public initial_guess_cache {
 public:
   using base = material_base<mean_field_strain<Traits>, Traits>;
   using value_type = typename base::value_type;
@@ -60,6 +61,11 @@ public:
     // constant phases: the concentrations are computed once, the strains on every update
     base::add_callback(&mean_field_strain::compute_concentrations, m_A).reads(phase_reads);
     base::add_callback(&mean_field_strain::compute_strains, m_eps).reads(m_strain, m_A);
+  }
+
+  void discard_initial_guess() noexcept override {
+    if (auto* cache = dynamic_cast<initial_guess_cache*>(m_kernel.get()))
+      cache->discard_initial_guess();
   }
 
   static input_parameter_controller parameters() {

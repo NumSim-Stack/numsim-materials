@@ -1,5 +1,7 @@
 #include "scs_model.h"
+#include <charconv>
 #include <chrono>
+#include <string_view>
 #include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -104,17 +106,21 @@ json study(std::string const &reference, int repeats) {
 int main(int argc, char **argv) try {
   if (argc != 2 && argc != 3)
     throw std::invalid_argument("usage: scs_validation data.json [timing_repeats]");
-  int const repeats = argc == 3 ? std::stoi(argv[2]) : 5;
-  if (repeats < 1)
-    throw std::invalid_argument("positive timing repeat count required");
-  std::ofstream out;
-  out.exceptions(std::ios::failbit | std::ios::badbit);
-  out.open(argv[1]);
-  json data{{"order", order}, {"tolerance", tolerance}, {"repeats", repeats}};
+  int repeats = 5;
+  if (argc == 3) {
+    std::string_view const arg{argv[2]};
+    auto const [end, error] = std::from_chars(arg.data(), arg.data() + arg.size(), repeats);
+    if (error != std::errc{} || end != arg.data() + arg.size() || repeats < 1)
+      throw std::invalid_argument("positive integer timing repeat count required");
+  }
+  json data{{"isotropised_model", "analytical_eshelby"}, {"order", order}, {"tolerance", tolerance}, {"repeats", repeats}};
   for (std::string ref : {"anisotropic", "isotropised"}) {
     std::cerr << "Evaluating " << ref << '\n';
     data[ref] = study(ref, repeats);
   }
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open(argv[1]);
   out << data << '\n';
   out.close();
   return 0;

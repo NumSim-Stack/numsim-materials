@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <tmech/tmech.h>
+#include "numsim-materials/core/initial_guess_cache.h"
 #include "numsim-materials/core/material_base.h"
 #include "numsim-materials/core/object_spec.h"
 #include "numsim-materials/core/parameter_helpers.h"
@@ -23,7 +24,7 @@ namespace numsim::materials {
 /// Parameters: "phases" (the matrix first: dilute and Mori-Tanaka embed in it), "kernel" {"type": voigt |
 /// reuss | hill | dilute | mori_tanaka | self_consistent, ...}.
 template <typename Traits>
-class mean_field_composite_global final : public material_base<mean_field_composite_global<Traits>, Traits> {
+class mean_field_composite_global final : public material_base<mean_field_composite_global<Traits>, Traits>, public initial_guess_cache {
 public:
   using base = material_base<mean_field_composite_global<Traits>, Traits>;
   using value_type = typename base::value_type;
@@ -51,6 +52,11 @@ public:
     }
     // constant phases: the kernel runs once
     base::add_callback(&mean_field_composite_global::compute, m_tangent, m_A).reads_all_inputs();
+  }
+
+  void discard_initial_guess() noexcept override {
+    if (auto* cache = dynamic_cast<initial_guess_cache*>(m_kernel.get()))
+      cache->discard_initial_guess();
   }
 
   static input_parameter_controller parameters() {

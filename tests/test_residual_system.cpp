@@ -1363,8 +1363,14 @@ public:
       : base(std::forward<Args>(args)...), m_X(base::template add_output<tensor2>("X")),
         m_r(base::template add_input<tensor2>("rows", "r", nm::EdgeKind::Local)) {
     base::unsymmetric_output(m_X);
-    base::declare_system(nm::system_method::newton, {&m_X}, {T{0}}, {&m_r}, m_tolerance, m_max_iter, m_report);
+    declare({T{0}}, {&m_r});
   }
+
+  void declare(std::vector<T> seeds, std::vector<nm::input_wire_base const*> residuals, nm::system_method method = nm::system_method::newton) {
+    base::declare_system(method, {&m_X}, std::move(seeds), std::move(residuals), m_tolerance, m_max_iter, m_report);
+  }
+
+  auto const* residual() const { return &m_r; }
 
   static input_parameter_controller parameters() { return input_parameter_controller{base::parameters()}; }
 
@@ -1375,6 +1381,14 @@ private:
   int const m_max_iter{20};
   nm::system_report m_report;
 };
+
+TEST(ResidualSystemReview, RejectsIncompleteCustomDeclarationsBeforePlanning) {
+  ctx_type ctx;
+  auto& node{add<unsymmetric_unknown_system>(ctx, "solver")};
+  EXPECT_THROW(node.declare({}, {node.residual()}), std::logic_error);
+  EXPECT_THROW(node.declare({T{0}}, {}), std::logic_error);
+  EXPECT_THROW(node.declare({T{0}}, {node.residual(), node.residual()}, nm::system_method::picard), std::logic_error);
+}
 
 tensor2 const M{0.4, -0.7, 0.2, 0.3, 0.1, 0.9, -0.6, 0.5, 0.2}; // not symmetric
 

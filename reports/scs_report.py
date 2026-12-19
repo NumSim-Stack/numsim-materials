@@ -16,30 +16,49 @@ METHODS = ("newton", "picard")
 COLORS = ("#006c73", "#c25022")
 
 
-def relative(actual, reference):
+def relative(actual, reference, size=36):
     a, b = np.asarray(actual, float), np.asarray(reference, float)
-    if a.shape != b.shape or not np.isfinite(a).all() or not np.isfinite(b).all() or not np.linalg.norm(b):
+    if a.shape != (size,) or b.shape != a.shape or not np.isfinite(a).all() or not np.isfinite(b).all():
         raise ValueError("Invalid comparison data")
-    return np.linalg.norm(a - b) / np.linalg.norm(b)
+    norm = np.linalg.norm(b)
+    error = np.linalg.norm(a - b)
+    if not norm or not math.isfinite(norm) or not math.isfinite(error):
+        raise ValueError("Invalid comparison norm")
+    return error / norm
+
+
+def check_axis(points, name, expected):
+    values = np.asarray([v[name] for v in points], float)
+    if values.shape != (len(expected),) or not np.allclose(values, expected, rtol=1e-12, atol=0):
+        raise ValueError(f"Incomplete or invalid {name} sweep")
 
 
 def validate(data):
+    if any(type(data[k]) is not int or data[k] < 1 for k in ("order", "repeats")):
+        raise ValueError("Invalid quadrature order or repeat count")
+    if not math.isfinite(data["tolerance"]) or data["tolerance"] <= 0:
+        raise ValueError("Invalid solver tolerance")
     rows = []
     for key in REFERENCES:
         d = data[key]
         for method in METHODS:
             trace = d["trace"][method]
             history = np.asarray(trace["history"], float)
-            if (len(history) != trace["iterations"] + 1 or not np.isfinite(history).all()
-                    or history[-1] > data["tolerance"] or history[0] <= data["tolerance"]):
+            if (type(trace["iterations"]) is not int or history.ndim != 1 or history.size < 2
+                    or history.size != trace["iterations"] + 1
+                    or not np.isfinite(history).all() or np.any(history[:-1] <= data["tolerance"])
+                    or not 0 <= history[-1] <= data["tolerance"]):
                 raise ValueError(f"{key} {method} trace inconsistent with the stopping criterion")
         if not math.isclose(d["trace"]["newton"]["history"][0], d["trace"]["picard"]["history"][0]):
             raise ValueError("Different initial residuals")
         agreement = [relative(d["trace"]["newton"]["C"], d["trace"]["picard"]["C"])]
-        for study, axis in (("runtime", "contrast"), ("geometry", "ratio")):
+        for study, axis, grid in (("runtime", "contrast", [2, 4, 6, 10, 15, 20]),
+                                  ("geometry", "ratio", [0.25, 0.5, 1, 2, 4, 6, 8, 10])):
             newton, picard = (d[study][m] for m in METHODS)
-            if not newton or [r[axis] for r in newton] != [r[axis] for r in picard]:
-                raise ValueError(f"Unpaired {study} cases")
+            for points in (newton, picard):
+                check_axis(points, axis, grid)
+                if any(type(v["iterations"]) is not int or v["iterations"] < 1 for v in points):
+                    raise ValueError(f"Invalid {study} iteration count")
             agreement.extend(relative(a["C"], b["C"]) for a, b in zip(newton, picard))
         for method in METHODS:
             for v in d["runtime"][method]:
@@ -49,13 +68,19 @@ def validate(data):
         if (not 0 <= g["residual"] <= data["tolerance"]
                 or len(g["analytical"]) != 36**2 or len(g["hill"]) != 36**2):
             raise ValueError("Jacobian must be sampled at the converged correction")
-        if len(g["steps"]) != 10 or len(d["fraction"]) != 12:
-            raise ValueError(f"{key} incomplete derivative sweep")
-        at_step = next(v for v in g["steps"] if math.isclose(v["h"], 1e-5))
+        check_axis(g["steps"], "h", np.logspace(-1, -10, 10))
+        check_axis(d["fraction"], "f", 0.05 * np.arange(1, 13))
+        for point in d["fraction"]:
+            if not all(math.isfinite(point[k]) for k in ("axial", "transverse")):
+                raise ValueError("Non-finite effective stiffness")
+        # Validate every plotted point, including when --check skips rendering.
+        errors = [(relative(v["central"], g["analytical"], 36**2), relative(v["hill"], g["hill"], 36**2))
+                  for v in g["steps"]]
+        at_step = errors[4]  # 10^-5
         sensitivity = max(relative(v["central"], v["analytical"]) for v in d["fraction"])
         for name, value, limit in (("Newton vs Picard", max(agreement), 1e-8),
-                                   ("Residual Jacobian at h = 10⁻⁵", relative(at_step["central"], g["analytical"]), 1e-7),
-                                   ("Hill gradient at h = 10⁻⁵", relative(at_step["hill"], g["hill"]), 1e-7),
+                                   ("Residual Jacobian at h = 10⁻⁵", at_step[0], 1e-7),
+                                   ("Hill gradient at h = 10⁻⁵", at_step[1], 1e-7),
                                    ("Fraction sensitivity", sensitivity, 1e-6)):
             if not value <= limit:
                 raise ValueError(f"{key} {name}: {value:.3e} exceeds {limit:.0e}")
@@ -87,9 +112,9 @@ def figures(data):
             if name == "gradient":
                 g = d["gradient"]
                 h = [v["h"] for v in g["steps"]]
-                errors = [relative(v["central"], g["analytical"]) for v in g["steps"]]
+                errors = [relative(v["central"], g["analytical"], 36**2) for v in g["steps"]]
                 ax.loglog(h, errors, "o-", color=COLORS[0], label="Residual Jacobian")
-                hill = [relative(v["hill"], g["hill"]) for v in g["steps"]]
+                hill = [relative(v["hill"], g["hill"], 36**2) for v in g["steps"]]
                 ax.loglog(h, hill, "s-", color=COLORS[1], label="Hill gradient")
                 ax.loglog(h[:5], hill[0] * 4 * (np.array(h[:5]) / h[0])**2, "--", color="#6a7790", label="Quadratic guide")
                 ax.set(xlabel="Perturbation h", ylabel="Relative Frobenius error")
@@ -204,13 +229,16 @@ def render(data, checks, out):
         lines = (line.rstrip() for line in svg.getvalue().splitlines())
         (out / f"{key}.svg").write_text("\n".join(lines) + "\n", encoding="utf-8")
     counts = [data[ref]["trace"][method]["iterations"] for ref in REFERENCES for method in METHODS]
+    model = ("The isotropised reference uses analytical Eshelby tensors."
+             if data.get("isotropised_model") == "analytical_eshelby"
+             else "The data file does not identify the isotropised evaluation method.")
     body = (f"<p>At 30% inclusions, Newton took <strong>{counts[0]} updates</strong> and Picard took "
             f"<strong>{counts[1]}</strong> in the anisotropic reference. For the isotropised reference, "
             f"the counts were <strong>{counts[2]} and {counts[3]}</strong>. See the timing study for the cost per solve.</p>"
             "<p>The matrix has bulk modulus 3 and shear modulus 1. Both inclusion moduli are multiplied by "
             "the contrast (default 10). The matrix shape is a sphere and the inclusion is an aligned spheroid "
             f"(default aspect ratio 4). The anisotropic reference uses Legendre order {data['order']}. "
-            "The isotropised reference uses analytical Eshelby tensors. Both solvers use scale 10 and "
+            f"{model} Both solvers use scale 10 and "
             f"tolerance {data['tolerance']:.0e}. Picard uses full steps. Timing repetitions per case: {data['repeats']}.</p>"
             "<h2>Numerical checks</h2><p>Relative Frobenius errors for this discrete model. Solver agreement "
             "is the maximum over the baseline, contrast and shape sweeps. Sensitivity errors are maxima over "

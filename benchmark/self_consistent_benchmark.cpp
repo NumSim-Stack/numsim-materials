@@ -23,6 +23,7 @@ void scs_first(benchmark::State& state) {
   std::vector<tensor4> A(2);
   parameters p;
   p.insert<int>("max_iterations", 500);
+  p.insert<std::string>("method", state.range(2) ? "newton" : "picard");
   spec shape{"sphere", {}};
   if (state.range(0) > 1) {
     shape.type = "spheroid";
@@ -45,7 +46,10 @@ void scs_first(benchmark::State& state) {
   tensor4 const C = 0.7 * tmech::dcontract(matrix, A[0]) + 0.3 * tmech::dcontract(inclusion, A[1]);
   state.counters["C1111"] = C(0, 0, 0, 0);
 }
-BENCHMARK(scs_first)->ArgsProduct({{1, 20, 100}, {0, 1}})->Unit(benchmark::kMicrosecond);
+BENCHMARK(scs_first)
+    ->ArgsProduct({{1, 20, 100}, {0, 1}, {0, 1}})
+    ->ArgNames({"ratio", "isotropised", "newton"})
+    ->Unit(benchmark::kMicrosecond);
 
 void scs_hill(benchmark::State& state) {
   auto const C = stiffness(3000);

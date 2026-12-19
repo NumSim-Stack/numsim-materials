@@ -223,12 +223,18 @@ json_reader_registry<JsonType> make_default_json_registry() {
       u.name = adapter::template get<std::string>(adapter::at(elem, "name"));
       if (adapter::contains(elem, "rank")) {
         if (adapter::contains(elem, "kind")) throw std::runtime_error(key + ": use rank/symmetry or legacy kind");
-        auto const rank{adapter::template get<std::size_t>(adapter::at(elem, "rank"))};
+        JsonType const value = adapter::at(elem, "rank");
+        if (!adapter::is_number(value))
+          throw std::runtime_error(key + ": tensor rank must be 0, 2 or 4");
+        // Validate before integer conversion: JSON readers can truncate fractions.
+        auto const rank{adapter::template get<double>(value)};
+        if (rank != 0 && rank != 2 && rank != 4)
+          throw std::runtime_error(key + ": tensor rank must be 0, 2 or 4");
         auto const name{adapter::template get<std::string>(adapter::at(elem, "symmetry"))};
         auto const symmetry{name == "none" ? tensor_symmetry::none : name == "minor" ? tensor_symmetry::minor :
                             name == "major" ? tensor_symmetry::major : name == "minor_major" ? tensor_symmetry::minor_major :
                             throw std::runtime_error(key + ": unknown tensor symmetry '" + name + "'")};
-        u.tensor = tensor_descriptor{rank, symmetry};
+        u.tensor = tensor_descriptor{static_cast<std::size_t>(rank), symmetry};
         u.tensor.validate();
       } else {
         if (adapter::contains(elem, "symmetry")) throw std::runtime_error(key + ": symmetry requires rank");
