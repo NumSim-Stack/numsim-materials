@@ -63,12 +63,21 @@ class CheckResult:
 def check_samples(expr: Expressions, check: dict, case: str):
     """Use the same loaded steps and normalization for the verdict and the error plot."""
     step = expr.cases[case].columns["step"]
-    mask = step > 0
+    kind = check.get("kind", "difference")
+    mask = step == 0 if kind == "reference_stress" else step > 0
     if "where" in check:
         mask &= np.broadcast_to(np.asarray(expr(check["where"], case), bool), step.shape)
     value = np.broadcast_to(np.asarray(expr(check["value"], case), float), step.shape)[mask]
     expected = np.broadcast_to(np.asarray(expr(check.get("expected", 0), case), float), step.shape)[mask]
-    errors = np.abs(value - expected)
+    if kind == "volumetric_response":
+        # Compare successive values including the reference state.
+        full = np.broadcast_to(np.asarray(expr(check["value"], case), float), step.shape)
+        slopes = np.r_[np.nan, np.diff(full)]
+        errors = np.maximum(0.0, -slopes[mask])
+    elif kind == "directional_stability":
+        errors = np.maximum(0.0, float(check.get("minimum", 0.0)) - value)
+    else:
+        errors = np.abs(value - expected)
     if check.get("relative", False):
         errors /= max(float(np.max(np.abs(expected), initial=0.0)), 1e-300)
     return mask, value, expected, errors
@@ -80,13 +89,13 @@ def evaluate_checks(expr: Expressions) -> list[CheckResult]:
     for check in expr.spec.get("checks", []):
         for case in expr.case_names(check):
             _, _, _, errors = check_samples(expr, check, case)
-            error = float(np.max(errors, initial=0.0))
+            error = float(np.max(errors)) if errors.size else math.inf
             results.append(CheckResult(check["name"], case, error if np.isfinite(error) else math.inf,
                                        float(check["tolerance"])))
     return results
 
 
-CHECK_KEYS = {"name", "case", "cases", "value", "expected", "tolerance", "relative", "where", "plot"}
+CHECK_KEYS = {"kind", "minimum", "name", "case", "cases", "value", "expected", "tolerance", "relative", "where", "plot"}
 CHECK_PLOT_KEYS = {"x", "y", "xlabel", "ylabel"}
 FIGURE_KEYS = {"title", "text", "columns", "panels"}
 PANEL_KEYS = {"title", "kind", "case", "cases", "x", "y", "reference", "logy", "xlabel", "ylabel"}
@@ -131,6 +140,11 @@ def check_keys(spec: dict) -> None:
         where = path + (f" '{check['name']}'" if "name" in check else "")
         _require_known(check, CHECK_KEYS, where)
         _selectors(check, where, declared)
+        kind = check.get("kind", "difference")
+        if kind not in {"difference", "reference_stress", "volumetric_response", "directional_stability"}:
+            raise ValueError(f"{where}: unknown check kind {kind!r}")
+        if kind != "difference" and (check.get("relative", False) or "where" in check):
+            raise ValueError(f"{where}: physical checks use absolute values at all applicable steps")
         if isinstance(check.get("plot"), dict):
             _require_known(check["plot"], CHECK_PLOT_KEYS, where + ".plot")
     for path, figure in _items(spec, "figures"):
