@@ -329,7 +329,7 @@ TEST(MeanField, SelfConsistentFromJson) {
     {"type": "phase", "name": "spheres", "tangent_source": "Ci", "fraction_source": "c"},
     {"type": "phase", "name": "matrix", "tangent_source": "Cm", "fraction_source": "cm"},
     {"type": "mean_field_composite_global", "name": "mf", "phases": ["matrix", "spheres"],
-     "kernel": {"type": "self_consistent", "tolerance": 1e-13, "shapes": {"matrix": {"type": "sphere"}, "spheres": {"type": "sphere"}}}},
+     "kernel": {"type": "self_consistent", "method": "newton", "tolerance": 1e-13, "shapes": {"matrix": {"type": "sphere"}, "spheres": {"type": "sphere"}}}},
     {"type": "linear_stress", "name": "composite", "tangent_source": "mf", "strain_source": "strain"}]})")(ctx, {});
   ctx.update();
   auto reference{build("self_consistent", {{"s", "stiff", "sphere", 0.4}})};

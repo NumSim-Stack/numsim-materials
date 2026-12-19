@@ -175,13 +175,13 @@ Solver coordinates and host history storage serve different purposes. For 3D his
 
 [`test_system_tensor4.cpp`](../tests/test_system_tensor4.cpp) covers all four symmetry classes in 2D and 3D, analytical and finite-difference Newton, nonsymmetric Jacobians, rank-eight implicit derivatives, direct major-symmetric seed projection, JSON validation, and history round trips. Existing graph-system, derivative, vector-Newton, and history-codec suites provide regression coverage.
 
-The graph solver foundation also supports the opt-in `self_consistent_residual` material described below. The existing `self_consistent` kernel retains its internal Picard iteration.
+The graph solver foundation also supports the opt-in `self_consistent_residual` material described below. The `self_consistent` kernel uses the same residual internally for both solvers.
 
 ## 7. Gradient-based solution of the self-consistent scheme (SCS)
 
 For a continuous derivation of the SCS equations, every local partial, the scaled Newton update, and converged sensitivities, see [Self-consistent homogenization: derivatives and Newton solution](scs-newton.md).
 
-**Implementation status:** `self_consistent_residual` connects the SCS equations to a standard graph `system`, supporting analytical Newton and finite-difference Newton. The existing `self_consistent` kernel still uses relaxed Picard iteration. Here, “gradient-based” means using the residual's derivative (Jacobian) in Newton's method.
+**Implementation status:** `self_consistent_residual` connects the SCS equations to a standard graph `system`, supporting analytical Newton and finite-difference Newton. The `self_consistent` kernel exposes analytical Newton and relaxed Picard through `method`. Here, “gradient-based” means using the residual's derivative (Jacobian) in Newton's method.
 
 ### 7.1 Residual and the current iteration
 
@@ -205,14 +205,14 @@ R(C)=C-\mathcal{H}(C)=0.
 
 Here $`\mathbb{I}_s`$ is the fourth-order identity acting on symmetric second-order tensors. A colon between fourth-order tensors denotes composition by double contraction; inverses are taken on that second-order tensor space. In general these products do not commute. The normalization gives $`\sum_r c_r A_r=\mathbb{I}_s`$, provided $`M`$ is invertible. This identity follows algebraically from the definition of $`M`$, independently of numerical quadrature-weight normalization.
 
-The current kernel evaluates $`\mathcal{H}(C)`$ and applies
+The Picard method evaluates $`\mathcal{H}(C)`$ and applies
 
 ```math
 C_{k+1}=(1-\omega)C_k+\omega\mathcal{H}(C_k)
        =C_k-\omega R(C_k).
 ```
 
-Its stopping measure is $`\lVert \mathcal{H}(C_k)-C_k\rVert_F/\lVert \mathcal{H}(C_k)\rVert_F`$. The first starting medium is the Voigt average; subsequent calls can use the kernel's cached converged medium. That cache is a warm start, not committed graph history. These details belong to the existing Picard implementation and differ from the generic graph solver's absolute coordinate tolerance and zero/history seed options.
+Both kernel methods use the stopping measure $`\lVert \mathcal{H}(C_k)-C_k\rVert_F/\lVert \mathcal{H}(C_k)\rVert_F`$. The first starting medium is the Voigt average; subsequent calls can use the kernel's cached converged medium. That cache is a warm start, not committed graph history. The standalone graph solver uses an absolute coordinate tolerance and accepts zero or history seeds.
 
 ### 7.2 Newton update and tensor symmetry
 
@@ -311,7 +311,7 @@ G=\frac{\mathbb{P}_{\mathrm{dev}}::C}{10},\qquad
 B=3K\mathbb{P}_{\mathrm{vol}}+2G\mathbb{P}_{\mathrm{dev}}.
 ```
 
-Here $`::`$ denotes contraction over all four indices. The projection is linear, so $`\delta B=\operatorname{iso}(H)`$ with the same formulas for $`\delta K`$ and $`\delta G`$. The legacy Picard kernel's isotropised branch uses the analytical Eshelby tensor through
+Here $`::`$ denotes contraction over all four indices. The projection is linear, so $`\delta B=\operatorname{iso}(H)`$ with the same formulas for $`\delta K`$ and $`\delta G`$. An analytical comparison uses the Eshelby tensor through
 
 ```math
 P_r(B)=S_r(\nu):B^{-1},\qquad
@@ -330,7 +330,7 @@ To differentiate that implementation,
 -S_r:B^{-1}:\delta B:B^{-1}.
 ```
 
-Insert this $`\delta P_r`$ into Section 7.4. The leading term of $`DR(C)[H]`$ remains $`H`$, because the residual is $`C-\mathcal{H}(C)`$, even though its reference medium is isotropised. The new residual material instead evaluates Hill quadrature at the projected medium $`B`$ and applies the derivative in Section 7.3. Thus its isotropised result approximates the analytical Eshelby formulation to quadrature accuracy; the two paths need not agree to machine precision.
+Insert this $`\delta P_r`$ into Section 7.4. The leading term of $`DR(C)[H]`$ remains $`H`$, because the residual is $`C-\mathcal{H}(C)`$, even though its reference medium is isotropised. Both kernel methods and the residual material evaluate Hill quadrature at the projected medium $`B`$ and applies the derivative in Section 7.3. Their isotropised results approximate the analytical Eshelby formulation to quadrature accuracy; the two paths need not agree to machine precision.
 
 ### 7.6 Graph implementation and configuration
 
@@ -351,7 +351,7 @@ C_V=\sum_r c_r C_r,\qquad C=C_V+sU,\qquad
 \widehat R(U)=\frac{C-\mathcal{H}(C)}{s}.
 ```
 
-A zero initial correction gives $`C=C_V`$. At fixed phase inputs, $`D_U\widehat R=D_C R`$. The derivative graph also differentiates $`C_V`$ with respect to the phase inputs, which is essential for correct implicit sensitivities. The `scale` parameter defaults to 1; set it to a representative modulus in the units used by the phase tangents. The graph tolerance bounds the absolute infinity norm of the independent residual coordinates, $`\lVert E^T R\rVert_\infty/s`$, **not** the legacy Picard relative stopping criterion.
+A zero initial correction gives $`C=C_V`$. At fixed phase inputs, $`D_U\widehat R=D_C R`$. The derivative graph also differentiates $`C_V`$ with respect to the phase inputs, which is essential for correct implicit sensitivities. The `scale` parameter defaults to 1; set it to a representative modulus in the units used by the phase tangents. The graph tolerance bounds the absolute infinity norm of the independent residual coordinates, $`\lVert E^T R\rVert_\infty/s`$, whereas the shared kernel uses a relative Frobenius norm for both methods.
 
 For existing phase nodes `matrix` and `inclusion` publishing `tangent` and `volume_fraction`, add these material entries:
 
@@ -390,4 +390,4 @@ The minor-symmetric unknown has 36 independent coordinates in 3D. Major symmetry
 
 ### 7.7 Verification
 
-[`test_polarisation_derivative.cpp`](../tests/test_polarisation_derivative.cpp) checks the production Hill derivative against centered differences in all 36 minor-symmetric directions, including a medium without major symmetry. [`test_self_consistent_system.cpp`](../tests/test_self_consistent_system.cpp) compares analytical and finite-difference Newton, checks $`\sum_r c_r A_r=\mathbb{I}_s`$, compares against the legacy Picard result, and checks implicit stiffness and sum-preserving phase-fraction sensitivities against independently re-solved centered differences for both reference choices. It also checks repeated updates, iteration-limit failure, and linear local partial-storage growth. The sensitivity tests use standard global `phase` relays and compare with direct phase producers.
+[`test_polarisation_derivative.cpp`](../tests/test_polarisation_derivative.cpp) checks the production Hill derivative against centered differences in all 36 minor-symmetric directions, including a medium without major symmetry. [`test_self_consistent_system.cpp`](../tests/test_self_consistent_system.cpp) compares analytical and finite-difference Newton, checks $`\sum_r c_r A_r=\mathbb{I}_s`$, compares against the graph Picard kernel, and checks implicit stiffness and sum-preserving phase-fraction sensitivities against independently re-solved centered differences for both reference choices. It also checks repeated updates, iteration-limit failure, and linear local partial-storage growth. The sensitivity tests use standard global `phase` relays and compare with direct phase producers.

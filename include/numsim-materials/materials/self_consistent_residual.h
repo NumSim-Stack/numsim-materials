@@ -18,9 +18,12 @@ namespace numsim::materials {
 /// C = sum(c_r C_r) + scale * correction; residual = (C - sum(c_r C_r:A_r))/scale.
 /// All local partials are analytical; the graph assembles the Newton and implicit derivatives.
 /// Shapes and quadrature rules are fixed parameters, not differentiation inputs.
-template <typename Traits> class self_consistent_residual final : public material_base<self_consistent_residual<Traits>, Traits> {
+/// The private Picard kernel can omit partial storage. Public graph nodes
+/// retain it even for Picard because callers may request sensitivities.
+template <typename Traits, bool WithPartials = true>
+class self_consistent_residual final : public material_base<self_consistent_residual<Traits, WithPartials>, Traits> {
 public:
-  using base = material_base<self_consistent_residual<Traits>, Traits>;
+  using base = material_base<self_consistent_residual<Traits, WithPartials>, Traits>;
   using T = typename base::value_type;
   using tensor4 = tmech::tensor<T, 3, 4>;
   using spec = object_spec<typename base::parameter_handler>;
@@ -52,22 +55,27 @@ public:
       m_T.push_back(&base::template add_output<tensor4>("dilute_" + name));
       m_A.push_back(&base::template add_output<tensor4>("concentration_" + name));
     }
-    if (m_isotropic)
-      m_gradients.resize(m_P.size());
-    base::add_callback(&self_consistent_residual::trial, m_C).reads(m_U, m_phase, m_fraction).partials(m_C, m_U, m_phase, m_fraction);
-    base::add_callback(&self_consistent_residual::reference, m_B).reads(m_C).partials(m_B, m_C);
+    auto wire = [this](auto fn, tensor4 &out, auto const &...inputs) {
+      auto cb = base::add_callback(fn, out).reads(inputs...);
+      if constexpr (WithPartials)
+        cb.partials(out, inputs...);
+    };
+    wire(&self_consistent_residual::trial, m_C, m_U, m_phase, m_fraction);
+    wire(&self_consistent_residual::reference, m_B, m_C);
     auto p = base::add_callback(&self_consistent_residual::polarisation, m_P).reads(m_B);
-    for (auto out : m_P)
-      p.partials(*out, m_B);
-    p.fills_partials(&self_consistent_residual::polarisation_partials);
+    if constexpr (WithPartials) {
+      if (m_isotropic)
+        m_gradients.resize(m_P.size());
+      for (auto out : m_P)
+        p.partials(*out, m_B);
+      p.fills_partials(&self_consistent_residual::polarisation_partials);
+    }
     for (std::size_t r = 0; r < m_T.size(); ++r)
-      base::add_callback([this, r] { dilute(r); }, *m_T[r]).reads(m_B, *m_P[r], *m_phase[r]).partials(*m_T[r], m_B, *m_P[r], *m_phase[r]);
-    base::add_callback(&self_consistent_residual::normalize, m_N).reads(m_T, m_fraction).partials(m_N, m_T, m_fraction);
+      wire([this, r] { dilute(r); }, *m_T[r], m_B, *m_P[r], *m_phase[r]);
+    wire(&self_consistent_residual::normalize, m_N, m_T, m_fraction);
     for (std::size_t r = 0; r < m_A.size(); ++r)
-      base::add_callback([this, r] { concentration(r); }, *m_A[r]).reads(*m_T[r], m_N).partials(*m_A[r], *m_T[r], m_N);
-    base::add_callback(&self_consistent_residual::residual, m_R)
-        .reads(m_C, m_phase, m_fraction, m_A)
-        .partials(m_R, m_C, m_phase, m_fraction, m_A);
+      wire([this, r] { concentration(r); }, *m_A[r], *m_T[r], m_N);
+    wire(&self_consistent_residual::residual, m_R, m_C, m_phase, m_fraction, m_A);
   }
 
   static typename base::input_parameter_controller parameters() {

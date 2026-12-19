@@ -30,7 +30,7 @@ public:
   virtual ~shape() = default;
   [[nodiscard]] virtual tensor4 eshelby(value_type nu) const = 0;
   [[nodiscard]] virtual rule polarisation_rule(polarisation::scheme const&) const {
-    throw std::invalid_argument("shape has no polarisation rule; use the analytical isotropised kernel or supply a rule");
+    throw std::invalid_argument("self_consistent: shape must supply a polarisation rule");
   }
 };
 

@@ -885,7 +885,7 @@ private:
       throw std::invalid_argument(describe(s) + " needs a tolerance >= 0 and " + (converges ? "max_passes >= 1" : "max_iter >= 0"));
   }
 
-  /// Sets the unknowns, reruns the members and gathers the residuals until |R|_inf <= tolerance (a non-finite residual never
+  /// Sets the unknowns, reruns the members and gathers the residuals until the residual norm <= tolerance (a non-finite residual never
   /// converges); max_iter counts the updates of the unknowns, converges() counts passes.
   void solve(system_stage& s, std::vector<property_base*> const& callbacks) {
     if (s.scalar)
@@ -899,10 +899,11 @@ private:
       scatter(s, s.x);
       run(callbacks);
       gather(s, s.R);
-      auto const norm{s.R.hasNaN() ? std::numeric_limits<value_type>::quiet_NaN() : s.R.template lpNorm<Eigen::Infinity>()};
+      auto const norm{!s.R.allFinite() ? std::numeric_limits<value_type>::quiet_NaN()
+                      : s.control ? s.control->residual_norm() : s.R.template lpNorm<Eigen::Infinity>()};
       if (std::isfinite(norm) && norm <= *d.tolerance)
         return;
-      if (it >= limit || !s.R.allFinite())
+      if (it >= limit || !std::isfinite(norm))
         throw cutback_error(d.own_residual ? std::format("'{}' did not reach {:g} in {} pass{} (last {:g})", s.name, *d.tolerance, it + 1,
                                                          it == 0 ? "" : "es", norm)
                                            : std::format("system '{}' did not reach {:g} in {} iteration{} (last |R| {:g})", s.name,
@@ -916,7 +917,7 @@ private:
     switch (s.declared->method) {
     case system_method::picard:
       if (s.width > 0)
-        s.x -= s.R;
+        s.x -= s.relaxation * s.R;
       return;
     case system_method::newton: jacobian(s); break;
     case system_method::newton_fd: jacobian_by_differences(s, callbacks); break;
@@ -941,12 +942,13 @@ private:
       u = x;
       run(callbacks);
       auto const R{r};
-      if (std::abs(R) <= *d.tolerance && std::isfinite(R))
+      auto const norm{s.control && std::isfinite(R) ? s.control->residual_norm() : std::abs(R)};
+      if (norm <= *d.tolerance && std::isfinite(norm))
         return;
-      if (it >= *d.max_iter || !std::isfinite(R))
+      if (it >= *d.max_iter || !std::isfinite(norm))
         throw cutback_error(std::format("system '{}' did not reach {:g} in {} iteration{} (last |R| {:g})", s.name, *d.tolerance, it,
-                                        it == 1 ? "" : "s", std::abs(R)));
-      auto dx{R};
+                                        it == 1 ? "" : "s", norm));
+      auto dx{s.relaxation * R};
       if (d.method == system_method::newton) {
         dx = R / (s.dr_dx ? (fill_jacobian(s), *s.dr_dx) : (jacobian(s), s.J(0, 0)));
       } else if (d.method == system_method::newton_fd) {
@@ -1077,6 +1079,16 @@ private:
   std::unique_ptr<system_stage> make_system(const material_interface_type& mat, const system_declaration& d) {
     auto s{std::make_unique<system_stage>()};
     s->declared = &d;
+    if (auto const *control = dynamic_cast<system_iteration_control<value_type> const *>(&mat)) {
+      if (mat.systems().size() != 1 || d.unknowns.empty())
+        throw std::invalid_argument("system_iteration_control requires one system with unknowns");
+      s->control = control;
+      if (d.method == system_method::picard) {
+        s->relaxation = control->picard_relaxation();
+        if (!(s->relaxation > 0 && s->relaxation <= 1))
+          throw std::invalid_argument("system: Picard relaxation must lie in (0, 1]");
+      }
+    }
     s->name = d.own_residual ? prop_key(d.own_residual->traits().id) : mat.name();
     auto const rank{[&](property_base* prop) {
       auto const r{derivatives::property_rank<value_type, Traits::Dim>(*prop)};
@@ -1392,6 +1404,8 @@ private:
   /// its residual in the rows from rows[i].
   struct system_stage {
     const system_declaration* declared{nullptr};
+    system_iteration_control<value_type> const* control{nullptr};
+    value_type relaxation{1};
     std::string name; ///< the system's, or the residual's for converges()
     std::vector<property_base*> unknowns, residuals;
     std::vector<const property_base*> members; ///< the callbacks it reruns, from finalize()

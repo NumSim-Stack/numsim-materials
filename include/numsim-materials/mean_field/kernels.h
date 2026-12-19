@@ -20,7 +20,7 @@
 #include "numsim-materials/core/polarisation.h"
 #include "numsim-materials/core/tensor_identities.h"
 #include "numsim-materials/mean_field/kernel.h"
-#include "numsim-materials/mean_field/self_consistent.h"
+#include "numsim-materials/mean_field/self_consistent_kernel.h"
 #include "numsim-materials/core/errors.h"
 
 namespace numsim::materials::mean_field {
@@ -140,126 +140,6 @@ public:
     for (std::size_t r{1}; r < phases.size(); ++r)
       A[r] = tmech::dcontract(tensor4{A[r]}, A[0]);
   }
-};
-
-/// Every phase embedded in the effective medium C: A_r = T_r : (sum_s c_s T_s)^-1, C = sum_r c_r C_r : A_r,
-/// iterated to "tolerance" with relaxed steps from the last converged C (Voigt at first).
-/// "reference": "anisotropic" (default): T_r = (I + P_r(C) : (C_r - C))^-1 with Hill's polarisation tensor of
-/// the shape in C itself; "isotropised": T_r = (I + S_r(nu0) : C0^-1 : (C_r - C0))^-1 in C0 = iso(C).
-///
-/// Parameters: "shapes" {phase: {"type": sphere | cylinder | spheroid | ellipsoid, ...}} for every phase,
-/// "reference", "quadrature": "auto" (default: Legendre for non-spheres, Lebedev 77 for spheres), "legendre"
-/// ("quadrature_order" 12 points per panel, at most 64) or "lebedev" ("lebedev_degree" 41, a tabled degree);
-/// "azimuth_mapping": "none", "balanced" (default), or "flat_weight" for Legendre and cylinder line rules,
-/// "relaxation" (0.5, in (0, 1]), "tolerance" (1e-10),
-/// "max_iterations" (100).
-template <typename Traits>
-class self_consistent final : public kernel_base<self_consistent<Traits>, Traits> {
-public:
-  using base = kernel_base<self_consistent<Traits>, Traits>;
-  using typename kernel<Traits>::value_type;
-  using typename kernel<Traits>::tensor4;
-  using spec = object_spec<typename base::parameter_handler>;
-  using reference_medium = mean_field::reference_medium;
-
-  explicit self_consistent(typename base::parameter_handler p)
-      : base(std::move(p)), m_options(self_consistent_options::read(base::settings())),
-        m_relaxation(base::template get<value_type>("relaxation")), m_tolerance(base::template get<value_type>("tolerance")),
-        m_max_iterations(base::template get<int>("max_iterations")) {
-    if (!(m_relaxation > 0 && m_relaxation <= 1))
-      throw std::invalid_argument("self_consistent: relaxation must lie in (0, 1]");
-    if (!(m_tolerance > 0) || !std::isfinite(m_tolerance))
-      throw std::invalid_argument("self_consistent: tolerance must be positive");
-    if (m_max_iterations < 1)
-      throw std::invalid_argument("self_consistent: max_iterations must be at least one");
-  }
-
-  static typename base::input_parameter_controller parameters() {
-    typename base::input_parameter_controller para;
-    required<std::map<std::string, spec>>(para, "shapes");
-    self_consistent_options::declare(para);
-    optional<value_type>(para, "relaxation", value_type{0.5});
-    optional<value_type>(para, "tolerance", value_type{1e-10});
-    optional<int>(para, "max_iterations", 100);
-    return para;
-  }
-
-  [[nodiscard]] kernel_needs needs() const noexcept override { return {true, false}; }
-
-  void bind(std::vector<std::string> const &names) override {
-    auto const &shapes{base::template get<std::map<std::string, spec>>("shapes")};
-    m_shapes.clear();
-    m_C.reset();
-    m_rules = {};
-    m_dilute.resize(names.size());
-    m_hill.resize(m_options.reference == reference_medium::anisotropic ? names.size() : 0);
-    for (auto const &n : names) {
-      auto const it{shapes.find(n)};
-      if (it == shapes.end())
-        throw std::invalid_argument("self_consistent: no shape for phase '" + n + "'");
-      m_shapes.push_back(shape_registry<Traits>().make(it->second));
-      if (m_options.reference == reference_medium::anisotropic)
-        m_rules.add(m_shapes.back()->polarisation_rule(m_options.scheme));
-    }
-  }
-
-  void concentrations(std::span<phase_view<value_type> const> phases, std::span<tensor4> A) override {
-    if (m_shapes.size() != phases.size())
-      throw std::logic_error("self_consistent: bind() the phase names first");
-    tensor4 C{m_C.value_or(tensor4{})};
-    if (!m_C)
-      for (auto const &p : phases)
-        C += p.fraction * *p.tangent;
-    auto& T = m_dilute;
-    value_type residual{0};
-    for (int it{0}; it < m_max_iterations; ++it) {
-      dilute_in(C, phases, T);
-      tensor4 T_sum;
-      for (auto const& [t, phase] : std::views::zip(T, phases))
-        T_sum += phase.fraction * t;
-      tensor4 const T_inv{tmech::inv(T_sum)};
-      tensor4 C_new;
-      for (auto const& [a, t, phase] : std::views::zip(A, T, phases)) {
-        a = tmech::dcontract(t, T_inv);
-        C_new += phase.fraction * tmech::dcontract(*phase.tangent, a);
-      }
-      residual = tmech::norm(tensor4{C_new - C}) / tmech::norm(C_new);
-      if (!std::isfinite(residual))
-        throw cutback_error(std::format("self_consistent: no convergence, non-finite residual in iteration {}", it + 1));
-      if (residual <= m_tolerance) {
-        m_C = C_new;
-        return;
-      }
-      C = (1 - m_relaxation) * C + m_relaxation * C_new;
-    }
-    throw cutback_error(std::format("self_consistent: no convergence in {} iterations (residual {:g}, tolerance {:g})",
-                                         m_max_iterations, residual, m_tolerance));
-  }
-
-private:
-  /// The dilute concentrations T_r of the phases in the reference medium of C.
-  void dilute_in(tensor4 const &C, std::span<phase_view<value_type> const> phases, std::span<tensor4> T) {
-    if (m_options.reference == reference_medium::anisotropic) {
-      for (std::size_t i = 0; i < phases.size(); ++i) {
-        auto const first = m_rules.first(i);
-        if (first == i) m_hill[i] = polarisation::hill<value_type>(m_rules[i], C);
-        T[i] = dilute_from_hill(m_hill[first], tensor4{*phases[i].tangent - C});
-      }
-      return;
-    }
-    auto const [K, G]{isotropize(C)};
-    tensor4 const C0{isotropic_stiffness<value_type, 3>(K, G)}, C0_inv{tmech::inv(C0)};
-    for (auto const& [t, shape, phase] : std::views::zip(T, m_shapes, phases))
-      t = detail::dilute(shape->eshelby(poisson_ratio(K, G)), C0_inv, C0, *phase.tangent);
-  }
-
-  self_consistent_options m_options;
-  value_type m_relaxation, m_tolerance;
-  int m_max_iterations;
-  std::vector<std::unique_ptr<shape<Traits>>> m_shapes;
-  phase_rules<Traits> m_rules;
-  std::vector<tensor4> m_dilute, m_hill;
-  std::optional<tensor4> m_C; ///< the last converged medium: a warm start, not history
 };
 
 } // namespace numsim::materials::mean_field

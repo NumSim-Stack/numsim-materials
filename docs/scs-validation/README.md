@@ -4,7 +4,7 @@
 
 The [C++ study](../../reports/scs_validation.cpp) runs the production graph with two isotropic phases. The matrix has bulk modulus 3 and shear modulus 1. The inclusion has both moduli multiplied by the contrast. The reference case uses 30% inclusions, contrast 10, a spherical matrix shape and an aligned spheroid with semi-axes (4, 1, 1). Each sweep varies one parameter at a time.
 
-Both methods start at Voigt and use the same [scaled residual](../scs-newton.md), scale 10, full updates and Legendre quadrature of order 12 for both shapes. Picard here is the graph solver. The separate relaxed Picard kernel uses a different stopping criterion and evaluates the isotropised reference analytically.
+Both methods start at Voigt and use the same [scaled residual](../scs-newton.md), scale 10, full updates and Legendre quadrature of order 12 for both shapes. The shared kernel uses the same graph residual with a relative stopping criterion, warm starts and a default Picard relaxation of 0.5.
 
 ## Convergence
 

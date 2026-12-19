@@ -69,7 +69,7 @@ This is the normalized, all-phase formulation implemented here. Every phase has 
 
 ## 3. Picard, a residual gradient, and Newton
 
-The legacy kernel solves the fixed point with relaxation:
+The default kernel method is relaxed Picard. Its update is
 
 $$
 C_{k+1}=C_k-\omega R(C_k),\qquad 0<\omega\leq1.
@@ -159,7 +159,7 @@ $$
 
 This formula does not assume major symmetry. [`hill_with_derivative`](../include/numsim-materials/core/polarisation.h) accumulates this rank-eight tensor together with $P_r$. It differentiates the actual discrete quadrature, holding its weights and directions fixed. Shape or orientation derivatives would require additional terms and are not implemented here.
 
-Both reference choices in `self_consistent_residual` use this quadrature. The legacy Picard kernel's isotropised branch instead uses analytical Eshelby tensors; see [the Eshelby-chain derivative](tensor-spaces.md#75-isotropised-reference-medium). Agreement between those two evaluations is subject to quadrature accuracy.
+Both kernel methods and the standalone residual use this quadrature for both reference choices. The [Eshelby-chain derivative](tensor-spaces.md#75-isotropised-reference-medium) gives an analytical comparison for an isotropic reference.
 
 ### Reusing the isotropic quadrature
 
@@ -330,7 +330,7 @@ Each solve follows this sequence:
 3. For `newton`, assemble $J_u$ by the analytical graph chain rule. For `newton_fd`, perturb each independent unknown coordinate and forward-difference the residual instead.
 4. Solve the general linear system by LU, update $u$, and repeat. `max_iter` limits the number of unknown updates; failure is reported by the system.
 
-The stopping measure is $\|E^T\operatorname{vec}(R)\|_\infty/s$. It differs from the legacy Picard measure $\|R\|_F/\|\mathcal H(C)\|_F$. The new path currently has no damping or admissibility-preserving line search, so its convergence domain must not be inferred from that of the relaxed Picard kernel.
+For a standalone `system` the stopping measure is $\|E^T\operatorname{vec}(R)\|_\infty/s$. Both methods of the shared kernel use the relative measure $\|R\|_F/\|\mathcal H(C)\|_F$. Newton has no damping or admissibility-preserving line search, so its convergence domain must not be inferred from that of the relaxed Picard kernel.
 
 ## 8. Derivatives of the converged SCS solution
 
@@ -412,7 +412,7 @@ A finite-difference Newton solve does not provide analytical external-input part
 | [`property_engine.h`](../include/numsim-materials/core/property_engine.h) | Graph chain rule, Newton assembly, LU solve, and implicit sensitivities |
 | [`system.h`](../include/numsim-materials/solvers/system.h) | Unknown/residual declarations and solver settings |
 
-[`test_polarisation_derivative.cpp`](../tests/test_polarisation_derivative.cpp) checks the production polarization gradient in all 36 minor-symmetric directions against central differences, including a reference medium without major symmetry. [`test_self_consistent_system.cpp`](../tests/test_self_consistent_system.cpp) checks analytical versus finite-difference Newton, comparison with the legacy kernel, concentration normalization, repeated updates, iteration-limit failure, linear local partial-storage growth, and converged stiffness/fraction sensitivities through production phase relays against independently re-solved central differences. These tests cover selected examples; they do not establish global convergence or a quadrature-error bound for every microstructure.
+[`test_polarisation_derivative.cpp`](../tests/test_polarisation_derivative.cpp) checks the production polarization gradient in all 36 minor-symmetric directions against central differences, including a reference medium without major symmetry. [`test_self_consistent_system.cpp`](../tests/test_self_consistent_system.cpp) checks analytical versus finite-difference Newton, comparison with the graph Picard kernel, concentration normalization, repeated updates, iteration-limit failure, linear local partial-storage growth, and converged stiffness/fraction sensitivities through production phase relays against independently re-solved central differences. These tests cover selected examples; they do not establish global convergence or a quadrature-error bound for every microstructure.
 
 For a derivative check of a discrete map, use identical quadrature nodes and weights at the perturbed states. Distinguish the three errors: the quadrature approximation, the nonlinear solve tolerance, and the finite-difference approximation used to verify a derivative. A correct derivative of a coarse quadrature does not establish accuracy of its underlying homogenization result.
 
