@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -29,6 +30,9 @@ public:
       : m_points(std::move(factors)), m_steps(steps_per_segment), m_scale(scale), m_dt(dt) {
     if (m_points.size() < 2 || m_steps < 1)
       throw std::invalid_argument("load path: needs two points and at least one step per segment");
+    // The int step range uses size() + 1 as its exclusive end.
+    if (m_points.size() - 1 > static_cast<std::size_t>((std::numeric_limits<int>::max() - 1) / m_steps))
+      throw std::invalid_argument("load path: too many steps across all segments");
     if (m_points.front() != T{0})
       throw std::invalid_argument("load path: the first factor must be 0 (step 0 is the unloaded state)");
     if (!(m_dt > T{0}) || !std::isfinite(m_dt))

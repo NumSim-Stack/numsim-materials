@@ -2,6 +2,7 @@
 #define NUMSIM_MATERIALS_REPORT_CASE_RUNNER_H
 
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -56,10 +57,10 @@ typename Traits::ParameterHandler point_for(nlohmann::json const &doc, load_case
   return out;
 }
 
-/// One step of a case: the columns of the trial, the tangent check when due, then accept, or reject and stop.
-template <typename Traits, typename Driver, typename Sink, typename Values>
-bool record_step(Driver &driver, typename Driver::step_result const &res, load_step<typename Traits::value_type> const &s,
-                 int tangent_every, Sink &sink, Values const &values, int cutbacks = 0,
+/// Gather trial values and evaluate the tangent check before touching the sink.
+template <typename Traits, typename Driver, typename Values>
+step_record<Traits> make_record(Driver &driver, typename Driver::step_result const &res, load_step<typename Traits::value_type> const &s,
+                 int tangent_every, Values const &values, int cutbacks = 0,
                  std::vector<step_summary<typename Traits::value_type>> substeps = {}) {
   using T = typename Traits::value_type;
   if (substeps.empty())
@@ -68,8 +69,14 @@ bool record_step(Driver &driver, typename Driver::step_result const &res, load_s
                           std::move(substeps)};
   if (res.converged && tangent_every > 0 && s.index % tangent_every == 0)
     rec.tangent_error = driver.tangent_error(res);
+  return rec;
+}
+
+/// Output failures must propagate without replaying writes on a finer subdivision.
+template <typename Traits, typename Driver, typename Sink>
+bool record_step(Driver &driver, Sink &sink, step_record<Traits> const &rec) {
   sink.record(rec);
-  if (!res.converged) {
+  if (!rec.result.converged) {
     driver.reject();
     return false;
   }
@@ -88,20 +95,23 @@ bool cut_step(Driver &driver, load_case<typename Traits::value_type> const &c, l
   if (c.max_cutbacks < 0 || c.max_cutbacks > 20)
     throw std::invalid_argument("max_cutbacks must be in 0 ... 20");
   if (c.max_cutbacks == 0)
-    return record_step<Traits>(driver, solve(s), s, c.tangent_every, sink, values);
+    return record_step(driver, sink, make_record<Traits>(driver, solve(s), s, c.tangent_every, values));
   auto const start{driver.point().checkpoint()};
   for (int cut{0};; ++cut) {
     bool const last_level{cut == c.max_cutbacks};
     auto const subs{c.path.substeps(s, 1 << cut)};
     std::vector<step_summary<T>> summaries;
+    std::optional<step_record<Traits>> record;
     try {
       for (auto const &sub : subs) {
         auto const res{solve(sub)};
         summaries.push_back(step_summary<T>::of(res));
         if (!res.converged && !last_level)
           break;
-        if (!res.converged || &sub == &subs.back())
-          return record_step<Traits>(driver, res, s, c.tangent_every, sink, values, cut, std::move(summaries));
+        if (!res.converged || &sub == &subs.back()) {
+          record.emplace(make_record<Traits>(driver, res, s, c.tangent_every, values, cut, std::move(summaries)));
+          break;
+        }
         driver.accept();
       }
     } catch (umat::fatal_error const &) {
@@ -110,6 +120,8 @@ bool cut_step(Driver &driver, load_case<typename Traits::value_type> const &c, l
       if (last_level)
         throw;
     }
+    if (record)
+      return record_step(driver, sink, *record);
     driver.point().restore(start);
   }
 }
@@ -126,7 +138,7 @@ bool run_small_strain(nlohmann::json const &doc, load_case<typename Traits::valu
 
   auto const unloaded{c.path.unloaded()};
   auto const initial{driver.step(tensor2{}, tensor2{}, load_control<T>::strain(), unloaded.time, unloaded.dt)};
-  if (!record_step<Traits>(driver, initial, unloaded, 0, sink, values))
+  if (!record_step(driver, sink, make_record<Traits>(driver, initial, unloaded, 0, values)))
     return false;
   auto const solve{[&](load_step<T> const &s) {
     return driver.step(c.strain_at(s), tensor2{s.load * c.stress}, c.control, s.time, s.dt);
@@ -167,7 +179,7 @@ bool run_finite_strain(nlohmann::json const &doc, load_case<typename Traits::val
   auto const I{tmech::eye<T, 3, 2>()};
   auto const unloaded{c.path.unloaded()};
   auto const initial{driver.step(I, tensor2{}, deformation_control<T>::deformation(), unloaded.time, unloaded.dt)};
-  if (!record_step<Traits>(driver, initial, unloaded, 0, sink, values))
+  if (!record_step(driver, sink, make_record<Traits>(driver, initial, unloaded, 0, values)))
     return false;
   auto const solve{[&](load_step<T> const &s) {
     return driver.step(tensor2{I + c.strain_at(s)}, tensor2{s.load * c.stress}, c.finite_control, s.time, s.dt);

@@ -21,7 +21,8 @@ report.json
                a rank-2 tensor gives six columns name_11 ... name_23, a component is selected with
                "j2::plastic_strain[1,1]" (1-based); columns are ordered by name, names have no comma,
                quote or control character and no two columns share one
-  cases        name; control: strain | uniaxial_stress | mixed with stress_components ["22", "33"];
+  cases        name (no colon, path separator or control character; CSV names including _iterations
+               must be distinct ignoring ASCII case); control: strain | uniaxial_stress | mixed with stress_components ["22", "33"];
                proportional: direction (strain per unit load) and path (load factors from 0); non-proportional:
                points (strain states in order from zero, the load factor counts segments); stress (target per
                unit load factor); tensors as components [11, 22, 33, 12, 13, 23] (finite strain: or nine,
@@ -33,7 +34,7 @@ report.json
   checks       name, case/cases, value, expected (default 0), tolerance, relative, where;
                plot: true or {"x", "y" (default value), "xlabel", "ylabel"} draws y, expected and the error
                per case
-  studies      step-size studies: name, case, steps (at least two step counts), quantity (expression of
+  studies      step-size studies: unique name, case, steps (at least two step counts), quantity (expression of
                the final state, default stress_11), min_order (default 0.9); the error against the
                finest run is fitted with a power of the load increment
 

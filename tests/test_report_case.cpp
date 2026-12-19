@@ -159,6 +159,8 @@ TEST(LoadPath, RejectsStepsOutsideThePath) {
 }
 
 TEST(LoadPath, StartsUnloaded) {
+  EXPECT_THROW((r::load_path<T>{{0, 1}, std::numeric_limits<int>::max()}), std::invalid_argument);
+  EXPECT_THROW((r::load_path<T>{{0, 1, 0}, std::numeric_limits<int>::max() / 2 + 1}), std::invalid_argument);
   EXPECT_THROW((r::load_path<T>{{0.5, 1}, 2}), std::invalid_argument);
   EXPECT_EQ((r::load_path<T>{{0, 1}, 2, 0.5}).unloaded().load, 0);
 }
@@ -385,6 +387,10 @@ TEST(ReportJson, OutputNamesStayInTheOutputDirectoryAndAreUnique) {
   for (auto const *bad : {"", ".", "..", "../x", "/tmp/x", "a/b", "a\\b", "a\tb"})
     EXPECT_THROW(static_cast<void>(r::output_stems(json::object({{"cases", json::array({json::object({{"name", bad}})})}}))),
                  std::invalid_argument) << bad;
+  EXPECT_THROW(r::output_stems(json::parse(R"({"cases": [{"name": "U"}, {"name": "u_iterations"}]})")), std::invalid_argument);
+  EXPECT_THROW(r::output_stems(json::parse(R"({"cases": [{"name": "u_iterations"}, {"name": "u"}]})")), std::invalid_argument);
+  EXPECT_THROW(r::output_stems(json::parse(R"({"cases": [{"name":"u"}], "studies": [
+    {"name":"s", "case":"u", "steps":[1,2]}, {"name":"s", "case":"u", "steps":[3,4]}]})")), std::invalid_argument);
   EXPECT_THROW(static_cast<void>(r::output_stems(json::parse(R"({"cases": [{"name": "u"}, {"name": "u"}]})"))),
                std::invalid_argument);
   EXPECT_THROW(static_cast<void>(r::output_stems(json::parse(
@@ -809,6 +815,20 @@ TEST(CaseRunner, ARuntimeErrorCutsTheStepLikeInUmat) {
   recording_sink last;
   EXPECT_THROW(static_cast<void>(r::run_case<policy>(doc, r::parse_case<T>(limited_case(1, 0.004, 0)), last)),
                std::runtime_error) << "at the last level it is rethrown";
+}
+
+TEST(CaseRunner, AnOutputFailureIsNeverRetried) {
+  struct failing_sink : recording_sink {
+    void record(r::step_record<policy> const &rec) {
+      recording_sink::record(rec);
+      if (rec.step.index != 0)
+        throw std::ios_base::failure("write failed");
+    }
+  } sink;
+  auto const c{r::parse_case<T>(limited_case(1, 0.004, 3))};
+  EXPECT_THROW(static_cast<void>(r::run_case<policy>(increment_limited_report(), c, sink)), std::ios_base::failure);
+  ASSERT_EQ(sink.records.size(), 2u);
+  EXPECT_EQ(sink.records.back().cutbacks, 1);
 }
 
 TEST(CaseRunner, ALogicErrorAndAFatalErrorAreNotCutBack) {

@@ -1,6 +1,7 @@
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -32,26 +33,23 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(data.pretty_label("q"), "q")
 
 
-FAKE_TOOL = """#!/bin/sh
-# what material_report writes for cases c (stopped at step 1), ok and e (no step recorded), then exit {code}
-echo '{{"cases": [{{"name": "c"}}, {{"name": "ok"}}, {{"name": "e"}}]}}' > "$2/resolved.json"
-echo '[]' > "$2/graph.json"
-head='step,converged,stress_11,stress_22,stress_33,stress_12,stress_13,stress_23'
-printf "$head\\n0,1,0,0,0,0,0,0\\n1,0,nan,nan,nan,nan,nan,nan\\n" > "$2/c.csv"
-printf "$head\\n0,1,0,0,0,0,0,0\\n1,1,3,0,0,0,0,0\\n" > "$2/ok.csv"
-echo "$head" > "$2/e.csv"
-for s in c ok e; do echo 'step,iteration,residual' > "$2/${{s}}_iterations.csv"; done
-exit {code}
-"""
-
-
 class RunToolTest(unittest.TestCase):
     def run_fake(self, code: int) -> data.RunOutput:
-        with tempfile.TemporaryDirectory() as tmp:
-            tool = pathlib.Path(tmp) / "material_report"
-            tool.write_text(FAKE_TOOL.format(code=code))
-            tool.chmod(0o755)
-            return data.run_tool(str(tool), pathlib.Path(tmp) / "report.json")
+        def fake_tool(args):
+            out = args[2]
+            (out / "resolved.json").write_text('{"cases": [{"name": "c"}, {"name": "ok"}, {"name": "e"}]}')
+            (out / "graph.json").write_text("[]")
+            head = "step,converged,stress_11,stress_22,stress_33,stress_12,stress_13,stress_23\n"
+            unloaded = "0,1,0,0,0,0,0,0\n"
+            (out / "c.csv").write_text(head + unloaded + "1,0,nan,nan,nan,nan,nan,nan\n")
+            (out / "ok.csv").write_text(head + unloaded + "1,1,3,0,0,0,0,0\n")
+            (out / "e.csv").write_text(head)
+            for name in ("c", "ok", "e"):
+                (out / f"{name}_iterations.csv").write_text("step,iteration,residual\n")
+            return data.subprocess.CompletedProcess(args, code)
+
+        with patch.object(data.subprocess, "run", fake_tool):
+            return data.run_tool("material_report", pathlib.Path("report.json"))
 
     def test_a_case_that_did_not_converge_loads_what_it_recorded(self):
         run = self.run_fake(1)

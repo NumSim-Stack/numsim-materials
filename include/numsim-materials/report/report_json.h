@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <optional>
@@ -263,6 +264,7 @@ inline std::vector<refinement_study> parse_studies(nlohmann::json const &doc) {
   auto const studies = detail::in_context("report", [&] { return detail::get(doc, "studies", nlohmann::json::array()); });
   if (!studies.is_array())
     throw std::invalid_argument("report: \"studies\": expected an array, got " + studies.dump());
+  std::set<std::string> names;
   for (auto const &s : studies) {
     auto const label{s.is_object() && s.contains("name") && s["name"].is_string()
                          ? "study '" + s["name"].get<std::string>() + "'"
@@ -272,6 +274,8 @@ inline std::vector<refinement_study> parse_studies(nlohmann::json const &doc) {
         throw std::invalid_argument("expected an object, got " + s.dump());
       detail::require_known_keys(s, {"name", "case", "steps", "quantity", "min_order"});
       auto const name{detail::get<std::string>(s, "name")};
+      if (name.empty() || !names.insert(name).second)
+        throw std::invalid_argument("expected a non-empty, unique study name");
       auto const case_name{detail::get<std::string>(s, "case")};
       auto const &cases{detail::case_list(doc)};
       for (auto const &c : cases)
@@ -295,14 +299,22 @@ inline std::vector<refinement_study> parse_studies(nlohmann::json const &doc) {
 /// The file stems the report writes, cases first, then <study>_<steps>: no path, all distinct.
 inline std::vector<std::string> output_stems(nlohmann::json const &doc) {
   std::vector<std::string> out;
+  std::set<std::string> files;
   auto const add = [&](std::string stem) {
     bool const plain{!stem.empty() && stem != "." && stem != ".." && std::ranges::none_of(stem, [](unsigned char ch) {
-      return ch == '/' || ch == '\\' || std::iscntrl(ch);
+      return ch == ':' || ch == '/' || ch == '\\' || std::iscntrl(ch);
     })};
     if (!plain)
       throw std::invalid_argument("report: '" + stem + "' is no file name in the output directory");
-    if (std::ranges::contains(out, stem))
-      throw std::invalid_argument("report: two outputs are named '" + stem + "'");
+    // Check both streams even on hosts where differently cased names are distinct.
+    for (auto const &file : {stem, stem + "_iterations"}) {
+      auto key{file};
+      for (char &ch : key)
+        if (ch >= 'A' && ch <= 'Z')
+          ch = static_cast<char>(ch - 'A' + 'a');
+      if (!files.insert(std::move(key)).second)
+        throw std::invalid_argument("report: two outputs are named '" + file + ".csv'");
+    }
     out.push_back(std::move(stem));
   };
   std::vector<std::string> names;

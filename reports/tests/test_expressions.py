@@ -65,7 +65,7 @@ class CheckTest(unittest.TestCase):
 class KeyTest(unittest.TestCase):
     def test_unknown_keys_of_checks_and_figures_are_named(self):
         from numsim_report.expressions import check_keys
-        good = {"checks": [{"name": "c", "cases": "*", "value": "x", "expected": 0, "tolerance": 1, "relative": True,
+        good = {**SPEC, "checks": [{"name": "c", "cases": "*", "value": "x", "expected": 0, "tolerance": 1, "relative": True,
                             "where": "x > 0", "plot": {"x": "step", "y": "x", "xlabel": "s", "ylabel": "y"}}],
                 "figures": [{"title": "f", "text": "t", "columns": 1, "panels": [
                     {"title": "p", "kind": "line", "case": "a", "x": "x", "y": [{"expr": "y", "label": "l"}], "logy": True,
@@ -81,3 +81,10 @@ class KeyTest(unittest.TestCase):
             with self.subTest(where=where), self.assertRaises(ValueError) as e:
                 check_keys(spec)
             self.assertIn(where, str(e.exception))
+
+    def test_invalid_checks_cannot_silently_run_zero_cases(self):
+        from numsim_report.expressions import check_keys
+        for checks in ({}, [None], [{"case": "typo"}], [{"cases": "ab"}], [{"cases": []}],
+                       [{"case": "a", "cases": "*"}], [{"cases": ["a", "typo"]}]):
+            with self.subTest(checks=checks), self.assertRaisesRegex(ValueError, "checks"):
+                check_keys({**SPEC, "checks": checks})
