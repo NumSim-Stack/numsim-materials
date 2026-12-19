@@ -55,6 +55,12 @@ public:
       m_T.push_back(&base::template add_output<tensor4>("dilute_" + name));
       m_A.push_back(&base::template add_output<tensor4>("concentration_" + name));
     }
+    if (m_isotropic) {
+      m_values.resize(m_P.size());
+      for (std::size_t r = 0; r < m_P.size(); ++r)
+        if (m_rules.first(r) == r)
+          m_values[r] = std::make_unique<value_cache>(m_rules[r]);
+    }
     auto wire = [this](auto fn, tensor4 &out, auto const &...inputs) {
       auto cb = base::add_callback(fn, out).reads(inputs...);
       if constexpr (WithPartials)
@@ -135,7 +141,12 @@ private:
   void polarisation() {
     for (std::size_t r = 0; r < m_P.size(); ++r) {
       auto const first = m_rules.first(r);
-      *m_P[r] = first == r ? polarisation::hill<T>(m_rules[r], m_B) : *m_P[first];
+      if (first != r)
+        *m_P[r] = *m_P[first];
+      else if (use_isotropic_moments())
+        m_values[r]->evaluate(*m_P[r], m_B(0, 1, 0, 1), m_B(0, 0, 0, 0));
+      else
+        *m_P[r] = polarisation::hill<T>(m_rules[r], m_B);
     }
   }
   void polarisation_partials() {
@@ -147,7 +158,7 @@ private:
       auto &dP = base::partial(*m_P[r], m_B);
       if (first != r && base::want_partial(*m_P[first], m_B)) {
         dP = base::partial(*m_P[first], m_B);
-      } else if (m_isotropic && well_conditioned_reference()) {
+      } else if (use_isotropic_moments()) {
         auto &cache = m_gradients[first];
         if (!cache)
           cache = std::make_unique<gradient_cache>(m_rules[first]);
@@ -157,10 +168,14 @@ private:
       }
     }
   }
-  // Near acoustic singularities use the same numerical inversion as the value pass.
-  bool well_conditioned_reference() const {
+  // Local partial checks perturb B outside the isotropic subspace. Use the
+  // general acoustic inverse there and for ill-conditioned trial states.
+  bool use_isotropic_moments() const {
+    if (!m_isotropic || base::checking_perturbation())
+      return false;
     T const shear = std::abs(m_B(0, 1, 0, 1)), axial = std::abs(m_B(0, 0, 0, 0));
-    return std::min(shear, axial) > std::sqrt(std::numeric_limits<T>::epsilon()) * std::max(shear, axial);
+    return std::min(shear, axial) >= std::numeric_limits<T>::min() &&
+           std::min(shear, axial) > std::sqrt(std::numeric_limits<T>::epsilon()) * std::max(shear, axial);
   }
   void dilute(std::size_t r) {
     tensor4 const D = m_phase[r]->get() - m_B;
@@ -224,6 +239,8 @@ private:
   std::vector<input_property<T, property_traits> const *> m_fraction;
   std::vector<tensor4 *> m_P, m_T, m_A;
   mean_field::phase_rules<Traits> m_rules;
+  using value_cache = mean_field::isotropic_hill_value<T>;
+  std::vector<std::unique_ptr<value_cache>> m_values;
   using gradient_cache = mean_field::isotropic_hill_gradient<T>;
   std::vector<std::unique_ptr<gradient_cache>> m_gradients;
 };

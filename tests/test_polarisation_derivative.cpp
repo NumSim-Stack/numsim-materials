@@ -42,9 +42,13 @@ TEST(PolarisationDerivative, IsotropicMomentsPreserveEveryMediumPartial) {
   for (auto const &rule : {nm::polarisation::lebedev<double>({1, 2, 4}, rotation, 41),
                            nm::polarisation::legendre<double>({1, 1, 1}, rotation, 6)}) {
     auto const cache = std::make_unique<moments>(rule);
+    nm::mean_field::isotropic_hill_value<double> const value(rule);
     for (double shear : {1., 0.125, 10., -0.5}) {
       auto const C = nm::isotropic_stiffness<double, 3>(3., shear);
       nm::polarisation::hill_derivative_into<double>(rule, C, *expected);
+      tensor4 P;
+      value.evaluate(P, shear, C(0, 0, 0, 0));
+      EXPECT_LT(relative(P, nm::polarisation::hill<double>(rule, C)), 1e-12);
       cache->evaluate(*actual, shear, C(0, 0, 0, 0));
       EXPECT_LT(relative(*actual, *expected), 1e-12);
     }

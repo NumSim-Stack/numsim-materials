@@ -170,7 +170,9 @@ DP[H] = -\sum_q w_q \left(a^2 A_q:H:A_q
  + ab (A_q:H:L_q + L_q:H:A_q) + b^2 L_q:H:L_q\right).
 $$
 
-[The cache](../include/numsim-materials/mean_field/isotropic_hill_gradient.h) integrates the coefficients of $a^2$, $ab$ and $b^2$ once per distinct rule. Only the two moduli change between iterates. Keeping all three rank-eight tensors preserves the full local partial for arbitrary minor-symmetric $H$, including perturbations outside the isotropic subspace. At double precision this uses 157,464 bytes per distinct rule on first demand. The value integral retains its acoustic checks. Near a singular acoustic tensor the gradient also uses direct quadrature.
+[The cache](../include/numsim-materials/mean_field/isotropic_hill_gradient.h) integrates the two value coefficients $A$ and $L$ when the graph is built. Both methods reuse them with the current $a$ and $b$. This costs two fourth-order tensors (1,296 bytes in double precision) per distinct rule.
+
+When a derivative is requested, the graph integrates the coefficients of $a^2$, $ab$ and $b^2$ once per distinct rule. Only the two moduli change between iterates. Keeping all three rank-eight tensors preserves the full local partial for arbitrary minor-symmetric $H$, including perturbations outside the isotropic subspace. At double precision this uses 157,464 bytes per distinct rule on first demand. Near a singular acoustic tensor both evaluations fall back to direct quadrature with the usual acoustic checks.
 
 ## 5. Complete SCS Jacobian
 

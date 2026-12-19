@@ -174,12 +174,12 @@ For implicit sensitivities in the enclosing graph, connect `self_consistent_resi
   narrow to resolve in floating point are rejected. Compare results at increasing quadrature orders to assess
   integration accuracy; the fixed point `tolerance` alone does not measure it.
 - `isotropised` projects the effective stiffness onto an isotropic reference ℂ₀ = iso(ℂ) and evaluates
-  Tᵣ = (I + ℙᵣ(ℂ₀) : (ℂᵣ − ℂ₀))⁻¹. Newton reuses [integrated gradient coefficients](scs-newton.md#reusing-the-isotropic-quadrature) across iterations.
+  Tᵣ = (I + ℙᵣ(ℂ₀) : (ℂᵣ − ℂ₀))⁻¹. Both methods reuse [integrated value coefficients](scs-newton.md#reusing-the-isotropic-quadrature) across iterations. Newton also caches the gradient coefficients.
 
 Both give a major-symmetric tangent when all phases share one shape and orientation, and for continuous aligned
 fibres of equal Poisson's ratio both give the rule of mixtures along the fibres.
 
-**Cost and accuracy.** Each value pass integrates each distinct direction and weight list once. Anisotropic Newton performs a separate gradient pass when a step is needed.
+**Cost and accuracy.** Each anisotropic value pass integrates each distinct direction and weight list once. Anisotropic Newton performs a separate gradient pass when a step is needed.
 The automatic sphere rule uses 1,015 directions. The tilted-sphere convergence results above motivate
 degree 77 for a general medium. Compare a cheaper explicit degree against it for your own material.
 
@@ -213,7 +213,6 @@ strain ──► mean_field_strain ──strain_matrix──► matrix material 
   the global composite exactly; the self-consistent kernel solves its own graph system inside every pass.
   The concentrations and the strains are separate callbacks: with constant phases the concentrations are
   computed once and only the strains every update; a phase read over a local edge recomputes them every pass.
-
 - The phase materials consume those strains like any other strain: `"strain_source": "mt_strain",
   "strain_property": "strain_matrix"`. Every strain consumer takes `strain_property` (default `strain`).
 - `mean_field_composite_local_linear` / `_nonlinear` produce `stress` = Σ cᵣ σᵣ and `tangent` = Σ cᵣ ℂᵣ : Aᵣ.

@@ -5,6 +5,37 @@
 
 namespace numsim::materials::mean_field {
 
+/// At an isotropic reference G = A / mu + B / (K + 4 mu / 3).
+/// Integrate A + B using the second moment and B using the fourth.
+/// The two tensors depend only on the fixed quadrature, including its weights.
+template<class T>
+class isotropic_hill_value {
+  using tensor2 = tmech::tensor<T, 3, 2>;
+  using tensor4 = tmech::tensor<T, 3, 4>;
+  tensor4 transverse, longitudinal;
+
+public:
+  explicit isotropic_hill_value(std::span<polarisation::node<T> const> rule) {
+    tensor2 second;
+    for (auto const &[xi, w] : rule) {
+      auto const length2 = tmech::dot(xi, xi);
+      if (!(length2 > 0) || !std::isfinite(length2))
+        throw std::invalid_argument("self_consistent: invalid quadrature direction");
+      tensor2 const xx{tmech::otimes(xi, xi) / length2};
+      tensor2 const weighted{w * xx};
+      second += weighted;
+      longitudinal += tmech::otimes(weighted, xx);
+    }
+    auto const &I = sym_identity<T, 3>();
+    tensor4 const X{tmech::otimesu(tmech::eye<T, 3, 2>(), second)};
+    transverse = tmech::dcontract(I, tensor4{tmech::dcontract(X, I)}) - longitudinal;
+  }
+
+  void evaluate(tensor4 &out, T shear, T axial) const {
+    out = transverse / shear + longitudinal / axial;
+  }
+};
+
 /// Geometry moments of the discrete Hill gradient at isotropic reference media.
 /// The inverse acoustic tensor splits into transverse and longitudinal parts,
 /// so G = A / mu + B / (K + 4 mu / 3). Integrate the three coefficients of

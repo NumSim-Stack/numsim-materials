@@ -131,12 +131,12 @@ def figures(data):
                         ax.set(xlabel="Spheroid aspect ratio", ylabel="Updates to tolerance")
                 if name == "convergence":
                     ax.axhline(data["tolerance"], color="#667885", ls=":", lw=1.5, label="Tolerance")
-                else:
+                elif name == "geometry":
                     ax.set_ylim(bottom=0)
-                    if name == "geometry":
-                        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
-                    else:
-                        ax.set_xticks(x)
+                    ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+                else:
+                    ax.set_yscale("log")
+                    ax.set_xticks(x)
                 ax.legend()
         low, high = zip(*(ax.get_ylim() for ax in axes))
         for ax in axes:
@@ -185,7 +185,7 @@ CAPTIONS = {
                     "Lines show the implicit axial derivative. Each circle uses independent Newton solutions "
                     "at f ± 10⁻⁴ with matrix fraction 1 − f. The checks above use the full stiffness tensor."),
     "runtime": ("What does a converged solve cost?",
-                "Median wall time after one warm-up, with the observed range shaded. Each update starts at "
+                "Median wall time on a log scale after one warm-up, with the observed range shaded. Each update starts at "
                 "Voigt. Setup, trace recording and post-solve sensitivities are excluded. Timings depend on the machine."),
     "geometry": ("Does inclusion shape change the iteration count?",
                  "The aspect ratio is the semi-axis along x₁ divided by the transverse semi-axis. "
