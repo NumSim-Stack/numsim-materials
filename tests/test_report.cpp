@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -250,16 +251,20 @@ TEST(ReportSpec, APluginPathThroughALinkedDirectoryResolvesLikeAnInclude) {
   GTEST_SKIP() << "symbolic links need privileges on Windows";
 #else
   namespace fs = std::filesystem;
-  auto const dir{fs::absolute(fs::temp_directory_path() / "numsim_report_spec_plugin_link")};
-  fs::create_directories(dir / "real" / "reports");
-  std::error_code exists; // made already by another run of this test
-  fs::create_directory_symlink(dir / "real" / "reports", dir / "link", exists);
+  auto const dir{fs::temp_directory_path() /
+                 ("numsim_report_spec_plugin_link_" +
+                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))};
+  ASSERT_TRUE(fs::create_directories(dir / "real" / "reports"));
+  fs::create_directory_symlink(dir / "real" / "reports", dir / "link");
   ASSERT_TRUE(fs::is_directory(dir / "link"));
   std::ofstream{dir / "real" / "plugin.so"} << "x";
   std::ofstream{dir / "real" / "standard.json"} << "{}";
   auto const out = r::resolve_report(json::parse(R"({"include": ["../standard.json"], "plugins": ["../plugin.so"]})"),
                                      dir / "link");
   EXPECT_TRUE(fs::exists(out["plugins"][0].get<std::string>()));
+  std::error_code cleanup_error;
+  fs::remove_all(dir, cleanup_error);
+  EXPECT_FALSE(cleanup_error) << cleanup_error.message();
 #endif
 }
 
