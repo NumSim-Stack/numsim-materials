@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
+#include "scoped_temp_directory.h"
 
 #include <filesystem>
 #include <string>
-#include <system_error>
 
 #include <nlohmann/json.hpp>
 
@@ -34,9 +34,10 @@ TEST(ReportPlugins, AFileListedUnderSeveralPathsIsOnePlugin) {
   fs::path const file{NUMSIM_TEST_PLUGIN_NEO_HOOKE};
   json doc{{"plugins", json::array({file.generic_string(), (file.parent_path() / "." / file.filename()).generic_string()})}};
 #ifndef _WIN32
-  auto const link{fs::path{NUMSIM_TEST_TEMP_DIR} / ("report_plugins_link" NUMSIM_TEST_VARIANT)};
-  std::error_code exists; // made already by an earlier run
-  fs::create_directory_symlink(file.parent_path(), link, exists);
+  numsim::materials::test::scoped_temp_directory const fixture("numsim_report_plugins_link");
+  auto const& dir = fixture.path();
+  auto const link{dir / "link"};
+  fs::create_directory_symlink(file.parent_path(), link);
   doc["plugins"].push_back((link / file.filename()).generic_string());
 #endif
   auto const records = r::load_plugins<policy>(doc);

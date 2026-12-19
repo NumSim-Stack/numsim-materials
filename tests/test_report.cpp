@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "scoped_temp_directory.h"
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -250,10 +251,10 @@ TEST(ReportSpec, APluginPathThroughALinkedDirectoryResolvesLikeAnInclude) {
   GTEST_SKIP() << "symbolic links need privileges on Windows";
 #else
   namespace fs = std::filesystem;
-  auto const dir{fs::absolute(fs::temp_directory_path() / "numsim_report_spec_plugin_link")};
-  fs::create_directories(dir / "real" / "reports");
-  std::error_code exists; // made already by another run of this test
-  fs::create_directory_symlink(dir / "real" / "reports", dir / "link", exists);
+  numsim::materials::test::scoped_temp_directory const fixture("numsim_report_spec_plugin_link");
+  auto const& dir = fixture.path();
+  ASSERT_TRUE(fs::create_directories(dir / "real" / "reports"));
+  fs::create_directory_symlink(dir / "real" / "reports", dir / "link");
   ASSERT_TRUE(fs::is_directory(dir / "link"));
   std::ofstream{dir / "real" / "plugin.so"} << "x";
   std::ofstream{dir / "real" / "standard.json"} << "{}";
