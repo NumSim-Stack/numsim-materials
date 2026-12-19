@@ -396,4 +396,3 @@ TEST(DeformationGradientDriver, AThrowInTheTangentCheckKeepsTheTrial) {
 }
 
 } // namespace
-
