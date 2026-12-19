@@ -13,7 +13,7 @@
     {"name": "tension_then_shear", "points": [[0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0], [1, 0, 0, 1, 0, 0], [0, 0, 0, 0, 0, 0]], "scale": "$amplitude", "steps": "$steps", "tangent_every": "$tangent_every"}
   ],
   "studies": [
-    {"name": "constant tangent: exact for any step", "case": "uniaxial_strain", "steps": [2, 5, 10, 20, 40], "quantity": "stress_11"}
+    {"name": "constant tangent - exact for any step", "case": "uniaxial_strain", "steps": [2, 5, 10, 20, 40], "quantity": "stress_11"}
   ],
   "checks": [
     {"name": "equals the total form on every path", "cases": "*", "value": "np.sqrt((stress_11 - sig_total_11)**2 + (stress_22 - sig_total_22)**2 + (stress_12 - sig_total_12)**2) / np.max(np.sqrt(sig_total_11**2 + sig_total_22**2 + sig_total_12**2))", "tolerance": 1e-10},

@@ -60,20 +60,86 @@ class CheckResult:
         return self.error <= self.tolerance
 
 
+def check_samples(expr: Expressions, check: dict, case: str):
+    """Use the same loaded steps and normalization for the verdict and the error plot."""
+    step = expr.cases[case].columns["step"]
+    mask = step > 0
+    if "where" in check:
+        mask &= np.broadcast_to(np.asarray(expr(check["where"], case), bool), step.shape)
+    value = np.broadcast_to(np.asarray(expr(check["value"], case), float), step.shape)[mask]
+    expected = np.broadcast_to(np.asarray(expr(check.get("expected", 0), case), float), step.shape)[mask]
+    errors = np.abs(value - expected)
+    if check.get("relative", False):
+        errors /= max(float(np.max(np.abs(expected), initial=0.0)), 1e-300)
+    return mask, value, expected, errors
+
+
 def evaluate_checks(expr: Expressions) -> list[CheckResult]:
     """Per check and case: max |value − expected| over the loaded steps, relative to max |expected| if asked."""
     results = []
     for check in expr.spec.get("checks", []):
         for case in expr.case_names(check):
-            step = expr.cases[case].columns["step"]
-            mask = step > 0
-            if "where" in check:
-                mask &= np.broadcast_to(np.asarray(expr(check["where"], case), bool), step.shape)
-            value = np.broadcast_to(np.asarray(expr(check["value"], case), float), step.shape)[mask]
-            expected = np.broadcast_to(np.asarray(expr(check.get("expected", 0), case), float), step.shape)[mask]
-            error = float(np.max(np.abs(value - expected), initial=0.0))
-            if check.get("relative", False):
-                error /= max(float(np.max(np.abs(expected), initial=0.0)), 1e-300)
+            _, _, _, errors = check_samples(expr, check, case)
+            error = float(np.max(errors, initial=0.0))
             results.append(CheckResult(check["name"], case, error if np.isfinite(error) else math.inf,
                                        float(check["tolerance"])))
     return results
+
+
+CHECK_KEYS = {"name", "case", "cases", "value", "expected", "tolerance", "relative", "where", "plot"}
+CHECK_PLOT_KEYS = {"x", "y", "xlabel", "ylabel"}
+FIGURE_KEYS = {"title", "text", "columns", "panels"}
+PANEL_KEYS = {"title", "kind", "case", "cases", "x", "y", "reference", "logy", "xlabel", "ylabel"}
+CURVE_KEYS = {"expr", "label"}
+REFERENCE_KEYS = {"x", "y", "label"}
+
+
+def _require_known(item, known: set[str], where: str) -> None:
+    unknown = sorted(set(item) - known) if isinstance(item, dict) else []
+    if unknown:
+        raise ValueError(f"{where}: unknown key '{unknown[0]}' (one of {', '.join(sorted(known))})")
+
+
+def _items(obj: dict, key: str, where: str = ""):
+    path = f"{where}.{key}" if where else key
+    items = obj.get(key, [])
+    if not isinstance(items, list):
+        raise ValueError(f"{path}: expected an array")
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"{path}[{i}]: expected an object")
+        yield f"{path}[{i}]", item
+
+
+def _selectors(item: dict, where: str, declared: set[str]) -> None:
+    if "case" in item and "cases" in item:
+        raise ValueError(f"{where}: use either case or cases")
+    names = [item["case"]] if "case" in item else item.get("cases", "*")
+    if names == "*":
+        return
+    if not isinstance(names, list) or not names:
+        raise ValueError(f"{where}: cases must be a non-empty list or '*'")
+    for name in names:
+        if not isinstance(name, str) or name not in declared:
+            raise ValueError(f"{where}: unknown case {name!r}")
+
+
+def check_keys(spec: dict) -> None:
+    """Check selectors against declared cases, including those without a recorded step."""
+    declared = {c["name"] for c in spec.get("cases", [])}
+    for path, check in _items(spec, "checks"):
+        where = path + (f" '{check['name']}'" if "name" in check else "")
+        _require_known(check, CHECK_KEYS, where)
+        _selectors(check, where, declared)
+        if isinstance(check.get("plot"), dict):
+            _require_known(check["plot"], CHECK_PLOT_KEYS, where + ".plot")
+    for path, figure in _items(spec, "figures"):
+        _require_known(figure, FIGURE_KEYS, path)
+        for where, panel in _items(figure, "panels", path):
+            _require_known(panel, PANEL_KEYS, where)
+            _selectors(panel, where, declared)
+            ys = panel.get("y", [])
+            for k, y in enumerate(ys if isinstance(ys, list) else [ys]):
+                _require_known(y, CURVE_KEYS, f"{where}.y[{k}]")
+            for ref_path, ref in _items(panel, "reference", where):
+                _require_known(ref, REFERENCE_KEYS, ref_path)

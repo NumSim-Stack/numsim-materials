@@ -13,7 +13,7 @@ import matplotlib.ticker as ticker  # noqa: E402
 import numpy as np  # noqa: E402
 
 from .data import COMPONENTS, pretty_label  # noqa: E402
-from .expressions import Expressions  # noqa: E402
+from .expressions import Expressions, check_samples  # noqa: E402
 
 PanelRenderer = Callable[[Expressions, plt.Axes, dict, list[str]], None]
 PANELS: dict[str, PanelRenderer] = {}
@@ -52,8 +52,11 @@ def residual_panel(expr: Expressions, ax, panel: dict, cases: list[str]) -> None
     """Newton residual per iteration of every step, relative to the largest stress of the case."""
     for case in cases:
         data = expr.cases[case]
-        scale = max(float(np.max(np.sqrt(sum(data.columns["stress_" + c] ** 2 for c in COMPONENTS)))), 1e-300)
-        steps = sorted(set(int(s) for s in data.residuals["step"]) - {0})
+        steps = sorted(set(int(s) for s in data.residuals.get("step", [])) - {0})
+        if not steps:
+            continue
+        norms = np.sqrt(sum(data.columns["stress_" + c] ** 2 for c in COMPONENTS))
+        scale = float(np.max(norms[np.isfinite(norms)], initial=1e-300))
         for s in steps:
             r = data.residuals["residual"][data.residuals["step"] == s] / scale
             if len(r) > 1:
@@ -104,23 +107,20 @@ def render_figures(expr: Expressions) -> list[bytes]:
 
 
 def render_check_figure(expr: Expressions, check: dict) -> bytes:
-    """Value and expected over x (default: step) per case, and the error of the check on a log scale."""
+    """Value (or plot y) and expected over x (default: step) per case, and the error of the check on a log scale."""
     plot = check["plot"] if isinstance(check["plot"], dict) else {}
     x_expr = plot.get("x", "step")
     relative = check.get("relative", False)
     fig, (left, right) = plt.subplots(1, 2, figsize=(10, 3.6))
     try:
         for n, case in enumerate(expr.case_names(check)):
-            x = np.broadcast_to(np.asarray(expr(x_expr, case), float), expr.cases[case].columns["step"].shape)
-            value = np.broadcast_to(np.asarray(expr(check["value"], case), float), x.shape)
-            expected = np.broadcast_to(np.asarray(expr(check.get("expected", 0), case), float), x.shape)
+            mask, value, expected, error = check_samples(expr, check, case)
+            x = np.broadcast_to(np.asarray(expr(x_expr, case), float), mask.shape)[mask]
+            curve = np.broadcast_to(np.asarray(expr(plot["y"], case), float), mask.shape)[mask] if "y" in plot else value
             prefix = f"{case}: " if len(expr.case_names(check)) > 1 else ""
-            left.plot(x[1:], value[1:], label=prefix + "value")
-            left.plot(x[1:], expected[1:], "k--", lw=1, label="expected" if n == 0 else None)
-            error = np.abs(value - expected)[1:]
-            if relative:
-                error = error / max(float(np.max(np.abs(expected[1:]), initial=0.0)), 1e-300)
-            right.semilogy(x[1:], np.maximum(error, 1e-18), label=case)
+            left.plot(x, curve, label=prefix + str(plot.get("y", "value")))
+            left.plot(x, expected, "k--", lw=1, label="expected" if n == 0 else None)
+            right.semilogy(x, np.maximum(error, 1e-18), label=case)
         left.set(xlabel=plot.get("xlabel", pretty_label(x_expr)), ylabel=plot.get("ylabel", ""), title=check["name"])
         left.ticklabel_format(style="sci", scilimits=(-2, 4), useMathText=True)
         right.axhline(float(check["tolerance"]) or 1e-18, color="#b00020", lw=1, ls=":", label="tolerance")
