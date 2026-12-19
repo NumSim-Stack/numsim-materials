@@ -175,7 +175,7 @@ inline connection_source parse_constant_target(const std::string& target) {
 /// asking for a smaller increment.
 template <typename Traits>
 typename umat_registry<Traits>::builder make_json_builder(
-    const std::string& document) {
+    const std::string& document, json_creation_options options = {}) {
   nlohmann::json parsed;
   try {
     parsed = nlohmann::json::parse(document);
@@ -240,7 +240,7 @@ typename umat_registry<Traits>::builder make_json_builder(
     }
   }
 
-  return [parsed, bindings](material_context<Traits>& ctx,
+  return [parsed, bindings, options](material_context<Traits>& ctx,
                             std::span<const double> props) {
     ensure_materials_registered<Traits>();
 
@@ -266,7 +266,7 @@ typename umat_registry<Traits>::builder make_json_builder(
       }
 
     for (const auto& material : doc["materials"])
-      create_from_json<Traits>(ctx, material);
+      create_from_json<Traits>(ctx, material, options);
     ctx.finalize();
   };
 }
