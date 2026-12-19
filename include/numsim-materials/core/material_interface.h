@@ -239,8 +239,22 @@ public:
   const std::vector<constant_declaration>& constant_outputs() const noexcept { return m_constant_outputs; }
 
   /// The outputs declared unsymmetric_output(): tensors such as F, whose derivatives keep all their entries.
-  const std::vector<property_base_type const*>& unsymmetric_outputs() const noexcept { return m_unsymmetric; }
-  bool is_unsymmetric(property_base_type const* output) const noexcept { return std::ranges::contains(m_unsymmetric, output); }
+  auto unsymmetric_outputs() const {
+    std::vector<property_base_type const*> result;
+    for (auto const& [property, symmetry] : m_tensor_symmetries)
+      if (is_unsymmetric(property)) result.push_back(property);
+    return result;
+  }
+  bool is_unsymmetric(property_base_type const* output) const noexcept {
+    auto const symmetry = symmetry_of(output);
+    return symmetry == tensor_symmetry::none || symmetry == tensor_symmetry::major;
+  }
+  auto const& minor_inputs() const noexcept { return m_minor_inputs; }
+  auto const& tensor_symmetries() const noexcept { return m_tensor_symmetries; }
+  tensor_symmetry symmetry_of(property_base_type const* output) const noexcept {
+    auto const it{m_tensor_symmetries.find(output)};
+    return it == m_tensor_symmetries.end() ? tensor_symmetry::minor : it->second;
+  }
 
   /// A callback with declared reads: the inputs it reads and the outputs it fills (its own first).
   struct read_declaration {
@@ -372,6 +386,17 @@ public:
   void request_partial(derivatives::partial_block<value_type> const* block, std::uint8_t readers = derivatives::derivative_reader) {
     if (auto const it{std::ranges::find(m_partials, block, [](auto const& p) { return p.block.get(); })}; it != m_partials.end())
       it->block->add_readers(readers);
+  }
+  bool checking_perturbation() const noexcept { return m_checking_perturbation; }
+  /// Only the perturbed callback may evaluate a smooth extension off a constraint.
+  template<class Run>
+  void run_perturbed(Run const& run) {
+    struct restore {
+      bool& flag;
+      bool previous;
+      ~restore() { flag = previous; }
+    } guard{m_checking_perturbation, std::exchange(m_checking_perturbation, true)};
+    run();
   }
   /// Makes want_partial() true for every partial of the requested callbacks, as the finite-difference check needs.
   void request_all_partials(bool on) noexcept { m_all_partials = on; }
@@ -582,6 +607,7 @@ protected:
   history_property<T>& add_history(std::string const& property_name, T&& data, Codec codec) {
     auto& value{add_history<T>(property_name, std::forward<T>(data))};
     m_history_slots.insert_or_assign(&value, history_slot<value_type>{value, codec});
+    m_explicit_history_codecs.push_back(&value);
     return value;
   }
 
@@ -594,6 +620,7 @@ public:
 
 private:
   std::unordered_map<property_base_type const*, history_slot<value_type>> m_history_slots;
+  std::vector<property_base_type const*> m_explicit_history_codecs;
 
 protected:
   template <typename T>
@@ -659,12 +686,37 @@ protected:
     m_constant_outputs.push_back({entry.property, std::move(reads), {}, entry.take});
   }
 
-  /// `output` (a value add_property() or add_history() returned) is a tensor without minor symmetry.
+  /// Elasticity inputs require both minor symmetries. Optionally retain the exact
+  /// producer symmetry for an identity partial, resolved once during finalization.
+  void require_minor(input_wire_base const& input, tensor_symmetry* resolved = nullptr) {
+    m_minor_inputs.emplace_back(&input, resolved);
+  }
+
+  /// The given output is a tensor without minor symmetry.
   void declare_unsymmetric(void const* output) {
-    auto const& entry{output_entry_of("unsymmetric_output", output)};
-    if (is_unsymmetric(entry.property))
-      throw std::logic_error("unsymmetric_output(): '" + key_of(entry) + "' is declared twice");
-    m_unsymmetric.push_back(entry.property);
+    declare_tensor_symmetry(output, tensor_symmetry::none);
+  }
+
+  void declare_tensor_symmetry(void const* output, tensor_symmetry symmetry) {
+    auto const& entry{output_entry_of("tensor_symmetry", output)};
+    auto const rank{derivatives::property_rank<value_type, Traits::Dim>(*entry.property)};
+    if (!rank || *rank == 0) throw std::invalid_argument("tensor_symmetry(): requires a rank-2 or rank-4 output");
+    tensor_descriptor{*rank, symmetry}.validate();
+    if (!m_tensor_symmetries.emplace(entry.property, symmetry).second)
+      throw std::logic_error("tensor_symmetry(): '" + key_of(entry) + "' is declared twice");
+    if (symmetry == tensor_symmetry::none || symmetry == tensor_symmetry::major) {
+      if constexpr (Traits::Dim == 3) {
+        if (entry.property->is_history() && !std::ranges::contains(m_explicit_history_codecs, entry.property)) {
+          auto const replace{[&]<std::size_t Rank>() {
+            using V = tmech::tensor<value_type, 3, Rank>;
+            auto& history{dynamic_cast<history_property<V>&>(**m_property_handler.find(name(), entry.property->traits().id.name))};
+            m_history_slots.insert_or_assign(entry.property, history_slot<value_type>{history, codecs::full_spatial_tensor<Rank>{}});
+          }};
+          if (*rank == 2) replace.template operator()<2>();
+          else replace.template operator()<4>();
+        }
+      }
+    }
   }
 
   /// The callback filling `outputs` reads the parameters, `inputs` and the outputs `own` of this material only:
@@ -742,6 +794,10 @@ protected:
   void declare_system(system_method method, std::vector<void const*> const& unknowns, std::vector<value_type> seeds,
                       std::vector<input_wire_base const*> residuals, value_type const& tolerance, int const& max_iter,
                       system_report& report) {
+    if (residuals.empty() || (unknowns.empty() && method != system_method::picard))
+      throw std::logic_error("system(): material '" + m_name + "' requires residuals and only Picard allows no unknowns");
+    if (seeds.size() != unknowns.size() || (method == system_method::picard && !unknowns.empty() && residuals.size() != unknowns.size()))
+      throw std::logic_error("system(): material '" + m_name + "' requires one seed per unknown and matching Picard residuals");
     if (!std::ranges::all_of(residuals, [this](auto const* r) { return std::ranges::contains(m_typed_inputs, r, &std::unique_ptr<input_wire_base>::get); }))
       throw std::logic_error("system(): material '" + m_name + "' names a residual that is not one of its inputs");
     std::vector<property_base_type const*> properties;
@@ -801,7 +857,8 @@ private:
   };
   std::unordered_map<void const*, output_entry> m_outputs; ///< value address -> property
   std::vector<constant_declaration> m_constant_outputs;
-  std::vector<property_base_type const*> m_unsymmetric;    ///< outputs declared unsymmetric_output()
+  std::unordered_map<property_base_type const*, tensor_symmetry> m_tensor_symmetries;
+  std::vector<std::pair<input_wire_base const*, tensor_symmetry*>> m_minor_inputs;
   std::vector<property_base_type const*> m_read_declared; ///< callbacks with declared reads
   std::vector<read_declaration> m_declared_reads;
   std::vector<property_base_type const*> m_stateful;      ///< outputs never constant
@@ -867,6 +924,7 @@ private:
   std::vector<fill_declaration> m_fills;
   bool m_want_partials{false};
   std::uint8_t m_want_readers{derivatives::every_reader}; ///< the readers the running fill writes for
+  bool m_checking_perturbation{false};
   bool m_all_partials{false};
   property_base_type const* m_running{nullptr}; ///< the callback run_callback() runs
   std::size_t* m_revision{nullptr};

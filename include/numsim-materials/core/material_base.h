@@ -2,6 +2,7 @@
 #define MATERIAL_BASE_H
 
 #include <algorithm>
+#include <functional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -135,6 +136,12 @@ protected:
     base::declare_unsymmetric(&output);
   }
 
+  /// Declares the admissible tensor space; the rank comes from the output's C++ type.
+  template <typename V>
+  void output_symmetry(V const& output, tensor_symmetry symmetry) {
+    base::declare_tensor_symmetry(&output, symmetry);
+  }
+
   /// A callback bound by add_callback() and the outputs it fills; their constness follows from its reads.
   /// Used in the constructor: the declarations it makes live in the material.
   template <bool Verifiable>
@@ -259,6 +266,16 @@ protected:
   /// ranges of such pointers, none with a callback of its own.
   template <typename... Outputs>
   auto add_callback(void (Derived::*callback)(), Outputs const&... outputs) {
+    if (!callback)
+      throw std::logic_error("add_callback(): material '" + base::m_name + "' bound a null callback");
+    Derived& obj{static_cast<Derived&>(*this)};
+    return add_callback(std::function<void()>{[&obj, callback] { (obj.*callback)(); }}, outputs...);
+  }
+
+  /// A callable may capture a phase index by value to bind separate per-phase callbacks. Captured
+  /// references must outlive the material's properties, just as for the member-function overload.
+  template <typename... Outputs>
+  auto add_callback(std::function<void()> callback, Outputs const&... outputs) {
     callback_handle<(detail::verifiable<detail::output_t<Outputs>> && ...)> handle{*this};
     if (!callback)
       throw std::logic_error("add_callback(): material '" + base::m_name + "' bound a null callback");
@@ -269,7 +286,7 @@ protected:
         bound != handle.m_outputs.end())
       throw std::logic_error("add_callback(): '" + base::m_name + "::" + base::output_name(*bound) +
                              "' has a callback or a writer already");
-    bind_callback(base::output_name(handle.m_outputs.front()), callback);
+    bind_callback(base::output_name(handle.m_outputs.front()), std::move(callback));
     for (auto const* output : handle.m_outputs | std::views::drop(1))
       base::declare_written_by(output, handle.m_outputs.front());
     return handle;
@@ -325,8 +342,13 @@ private:
   /// member declaration order (m_store destroyed before m_properties).
   void bind_callback(std::string const& property_name, void (Derived::*callback)()) {
     Derived& obj = static_cast<Derived&>(*this);
-    if (auto p = base::m_property_handler.find(base::m_name, property_name))
-      (*p)->traits().update = [&obj, callback]() { (obj.*callback)(); };
+    bind_callback(property_name, [&obj, callback]() { (obj.*callback)(); });
+  }
+
+  void bind_callback(std::string const& property_name, std::function<void()> callback) {
+    auto p = base::m_property_handler.find(base::m_name, property_name);
+    if (!p) throw std::logic_error("bind_callback(): missing output " + property_name);
+    (*p)->traits().update = std::move(callback);
   }
 };
 

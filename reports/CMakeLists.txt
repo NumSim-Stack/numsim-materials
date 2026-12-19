@@ -1,6 +1,18 @@
+add_executable(scs_validation scs_validation.cpp)
+target_link_libraries(scs_validation PRIVATE numsim-materials::numsim-materials)
+numsim_target_warnings(scs_validation WERROR)
+
 add_executable(material_report material_report.cpp)
 target_link_libraries(material_report PRIVATE numsim-materials::numsim-materials)
 numsim_materials_enable_plugins(material_report)
+
+# Both reports run SCS sweeps. Unoptimized tmech expressions can exceed the report timeout.
+# Keep explicit optimization flags and named build types intact.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+   AND NOT CMAKE_CXX_FLAGS MATCHES "(^| )-O[0-9sgz]*( |$)")
+  target_compile_options(scs_validation PRIVATE -O1)
+  target_compile_options(material_report PRIVATE -O1)
+endif()
 
 # Every docs/materials/<material>/report.json as a regression test (checks only, no figures).
 if(NUMSIM_MATERIALS_BUILD_TESTS AND NOT NUMSIM_MATERIALS_REPORT_TESTS STREQUAL "OFF")
@@ -37,6 +49,10 @@ if(NUMSIM_MATERIALS_BUILD_TESTS AND NOT NUMSIM_MATERIALS_REPORT_TESTS STREQUAL "
     add_test(NAME convert_uvwmaterial_card COMMAND ${Python3_EXECUTABLE} -m unittest discover -q -s tests -t .
              WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools)
     set(_report_tests report_script convert_uvwmaterial_card)
+    add_test(NAME report_scs_validation
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scs_report.py
+                     --tool $<TARGET_FILE:scs_validation> --check)
+    list(APPEND _report_tests report_scs_validation)
     file(GLOB _reports CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/docs/materials/*/report.json)
     foreach(_report IN LISTS _reports)
       get_filename_component(_dir ${_report} DIRECTORY)

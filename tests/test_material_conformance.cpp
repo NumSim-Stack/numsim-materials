@@ -164,7 +164,8 @@ const std::set<std::string> kPartialsChecked = {
     "deformation_gradient_kinematics", "elastic_strain", "exponential_damage_law",
     "incremental_linear_elasticity", "isotropic_damage", "isotropic_moduli", "isotropic_tangent",
     "kirchhoff_to_first_piola", "linear_damage_law", "linear_elasticity", "linear_stress", "log_strain",
-    "neo_hooke", "peerlings_damage_law", "power_damage_law", "saturation_damage_law", "seth_hill_strain",
+    "neo_hooke", "peerlings_damage_law", "phase", "power_damage_law", "saturation_damage_law",
+    "self_consistent_residual", "seth_hill_strain",
     "strain_energy_state_function", "strain_threshold_yield", "thermal_eigenstrain",
     "vector_strain_state_function", "von_mises_state_function"};
 
@@ -230,6 +231,13 @@ std::unique_ptr<nm::material_context<policy>> partials_model(std::string const& 
            R"({"type": "elastic_strain", "name": "elastic_strain", "strain_source": "strain", "eigenstrain_sources": ["thermal_eigenstrain"]})",
            R"({"type": "linear_elasticity", "name": "linear_elasticity", "strain_producer_name": "elastic_strain", "K": 150.0, "G": 70.0})",
            R"({"type": "isotropic_tangent", "name": "isotropic_tangent", "K_source": "K", "G_source": "G"})",
+           R"({"type": "constant_scalar", "name": "fraction", "value": 1.0})",
+           R"({"type": "phase", "name": "phase", "tangent_source": "linear_elasticity", "fraction_source": "fraction"})",
+           // Probe a nonzero trial correction independently of the phase tangent. A converged
+           // one-phase solve would have zero contrast and lose the polarisation contribution.
+           R"({"type": "self_consistent_residual", "name": "self_consistent_residual",
+               "unknown_source": "isotropic_tangent::tangent", "phases": ["phase"],
+               "shapes": {"phase": {"type": "sphere"}}, "quadrature": "lebedev", "lebedev_degree": 5})",
            R"({"type": "isotropic_moduli", "name": "isotropic_moduli", "tangent_source": "isotropic_tangent", "tolerance": 0.0})",
            R"({"type": "linear_stress", "name": "linear_stress", "tangent_source": "isotropic_tangent", "strain_source": "strain"})",
            R"({"type": "lagrangian_stress_to_first_piola", "name": "lagrangian_stress_to_first_piola", "stress_source": "linear_stress", "tangent_source": "isotropic_tangent", "strain_source": "seth_hill_strain", "deformation_gradient_source": "F"})",

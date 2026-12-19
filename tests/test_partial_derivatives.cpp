@@ -890,7 +890,7 @@ TEST(PartialDerivatives, APartialWithoutMinorSymmetryFailsTheFiniteDifferenceChe
   c.load(x0, s0);
   auto const mismatches{nm::check_partials(c.ctx, "n")};
   ASSERT_FALSE(mismatches.empty()) << "a Mandel comparison projects the partial onto its symmetric part";
-  EXPECT_TRUE(mismatches.front().contains("minor-symmetric")) << mismatches.front();
+  EXPECT_TRUE(mismatches.front().contains("declared symmetry")) << mismatches.front();
 }
 
 TEST(PartialDerivatives, TensorOfFourthOrderTensorOfFourthOrderTensor) {
@@ -1201,11 +1201,12 @@ TEST(PartialDerivatives, TheScalarFoldScalesThroughTmech) {
   EXPECT_LT(distance(out, tensor4{-0.5 * A4}), 1e-12);
 }
 
-TEST(PartialDerivatives, TheLuBoundaryPacksOnlySystemRowsOfRankTwoAtMost) {
+TEST(PartialDerivatives, TheLuBoundaryAcceptsRankFourRowsAndRejectsUnsupportedRanks) {
   std::vector<T> full(6561), block(36 * 36);
   EXPECT_NO_THROW(nm::derivatives::pack_full<3>(2, 4, full.data(), block.data()));
-  EXPECT_THROW(nm::derivatives::pack_full<3>(4, 4, full.data(), block.data()), std::logic_error);
-  EXPECT_THROW(nm::derivatives::unpack_full<3>(4, 2, block.data(), full.data()), std::logic_error);
+  EXPECT_NO_THROW(nm::derivatives::pack_full<3>(4, 4, full.data(), block.data()));
+  EXPECT_NO_THROW(nm::derivatives::unpack_full<3>(4, 2, block.data(), full.data()));
+  EXPECT_THROW(nm::derivatives::pack_full<3>(6, 2, full.data(), block.data()), std::logic_error);
 }
 
 TEST(PartialDerivatives, ARankOfNoNodeValueHasNoKernel) {
@@ -1363,7 +1364,7 @@ TEST(UnsymmetricDerivatives, ASymmetrisedPartialWithRespectToFFailsTheFiniteDiff
   c.load_F(F0);
   auto const mismatches{nm::check_partials(c.ctx, "b")};
   ASSERT_FALSE(mismatches.empty()) << "a symmetric perturbation of F cannot see the symmetrised partial";
-  EXPECT_TRUE(mismatches.front().contains("full-notation column")) << mismatches.front();
+  EXPECT_TRUE(mismatches.front().contains("tensor-space column")) << mismatches.front();
 }
 
 TEST(UnsymmetricDerivatives, AWrongIndependentOfOnTheSkewPartOfFFailsTheFiniteDifferenceCheck) {
@@ -1387,7 +1388,7 @@ TEST(UnsymmetricDerivatives, AnUndeclaredUnsymmetricOutputFailsTheFiniteDifferen
   c.ctx.finalize();
   c.load_F(F0);
   auto const mismatches{nm::check_partials(c.ctx, "inverse")};
-  EXPECT_TRUE(reports(mismatches, {"'inverse::y'", "not symmetric", "unsymmetric_output()"}))
+  EXPECT_TRUE(reports(mismatches, {"'inverse::y'", "declared rank-2 symmetry"}))
       << (mismatches.empty() ? std::string{"no mismatch"} : mismatches.front());
 }
 
@@ -1398,7 +1399,7 @@ TEST(UnsymmetricDerivatives, AnUndeclaredUnsymmetricReadFailsTheFiniteDifference
   c.ctx.finalize();
   c.load_F(F0);
   auto const mismatches{nm::check_partials(c.ctx, "w")};
-  EXPECT_TRUE(reports(mismatches, {"'w' reads 'inverse::y'", "not symmetric", "unsymmetric_output()"}))
+  EXPECT_TRUE(reports(mismatches, {"'w' reads 'inverse::y'", "declared rank-2 symmetry"}))
       << (mismatches.empty() ? std::string{"no mismatch"} : mismatches.front());
 }
 

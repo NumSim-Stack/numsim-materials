@@ -217,6 +217,7 @@ public:
       throw std::runtime_error("load_state: '" + path + "' does not match this context; missing:" +
                                (missing.empty() ? " none" : missing) + ", unknown here:" + (unknown.empty() ? " none" : unknown));
     }
+    m_engine.discard_initial_guesses();
     for (auto* prop : restored) {
       std::istringstream bytes{saved.at(key_of(*prop))};
       prop->deserialize(bytes);
