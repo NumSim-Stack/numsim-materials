@@ -16,9 +16,11 @@ function(run_tool report out)
 endfunction()
 
 function(write_report file plugin type)
+  get_filename_component(dir "${file}" DIRECTORY)
+  file(RELATIVE_PATH base_report "${dir}" "${DOCS}/neo_hooke/report.json")
   file(WRITE "${file}" "{
   \"title\": \"neo_hooke as a plugin\",
-  \"include\": [\"${DOCS}/neo_hooke/report.json\"],
+  \"include\": [\"${base_report}\"],
   \"plugins\": [\"${plugin}\"],
   \"model\": {\"materials\": [
     {\"type\": \"${type}\", \"name\": \"nh\", \"deformation_gradient_source\": \"F\",
