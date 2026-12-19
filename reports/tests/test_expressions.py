@@ -89,13 +89,21 @@ class KeyTest(unittest.TestCase):
             with self.subTest(checks=checks), self.assertRaisesRegex(ValueError, "checks"):
                 check_keys({**SPEC, "checks": checks})
 
-class PhysicalCheckTest(CheckTest):
+
+class PhysicalCheckTest(unittest.TestCase):
+    run_check = CheckTest.run_check
+
     def test_reference_stress(self):
         self.assertFalse(self.run_check({"kind": "reference_stress", "value": "x", "tolerance": 1e-8}, x=[0.0016, 0]).passed)
 
     def test_volumetric_response(self):
         self.assertTrue(self.run_check({"kind": "volumetric_response", "value": "x", "tolerance": 0}, x=[0, 1, 2]).passed)
-        self.assertFalse(self.run_check({"kind": "volumetric_response", "value": "x", "tolerance": 0}, x=[0, 1, 0]).passed)
+        self.assertFalse(self.run_check({"kind": "volumetric_response", "value": "x", "tolerance": 0}, x=[0, 2, 1]).passed)
+        self.assertFalse(self.run_check({"kind": "volumetric_response", "value": "x", "tolerance": 0}, x=[0, 0]).passed)
+        self.assertFalse(self.run_check({"kind": "volumetric_response", "value": "x", "tolerance": 0}, x=[0, np.inf]).passed)
 
     def test_directional_stability(self):
-        self.assertFalse(self.run_check({"kind": "directional_stability", "value": "x", "minimum": 0.1, "tolerance": 0}, x=[0, 1, -1]).passed)
+        self.assertFalse(self.run_check({"kind": "directional_stability", "value": "x", "minimum": 0.1, "tolerance": 0}, x=[1, 1, -1]).passed)
+        for start in [-1, np.inf]:
+            self.assertFalse(self.run_check({"kind": "directional_stability", "value": "x", "tolerance": 0},
+                                            x=[start, 1]).passed)
