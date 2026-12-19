@@ -8,7 +8,14 @@
     {"type": "deformation_gradient_kinematics", "name": "kinematics", "deformation_gradient_source": "F"},
     {"type": "neo_hooke", "name": "nh", "deformation_gradient_source": "F", "kinematics_source": "kinematics", "K": "$K", "G": "$G"}]},
   "point": {"deformation_gradient_source": "F", "stress_source": "nh"},
+  "record": {"A1111": "nh::tangent[1,1,1,1]"},
+  "cases": [
+    {"name": "dilation", "direction": [1, 1, 1, 0, 0, 0], "path": [0, 1], "scale": 0.1, "steps": 10, "tangent_every": 1}
+  ],
   "checks": [
+    {"name": "stress-free reference", "kind": "reference_stress", "case": "dilation", "value": "np.sqrt(stress_11**2 + stress_22**2 + stress_33**2 + 2*(stress_12**2 + stress_13**2 + stress_23**2))", "tolerance": 1e-10},
+    {"name": "hydrostatic stress rises under dilation", "kind": "volumetric_response", "case": "dilation", "value": "(stress_11 + stress_22 + stress_33) / 3", "tolerance": 1e-8},
+    {"name": "positive incremental work in F11", "kind": "directional_stability", "case": "dilation", "value": "A1111", "minimum": 1e-8, "tolerance": 0},
     {"name": "simple shear: P12 = G γ", "case": "simple_shear", "value": "P_12", "expected": "G * F_12", "tolerance": 1e-9, "relative": true, "plot": {"x": "F_12", "xlabel": "γ"}},
     {"name": "simple shear: P21 = G γ, J = 1", "case": "simple_shear", "value": "np.maximum(abs(P_21 - G * F_12) / np.maximum(G * abs(F_12), 1e-30), abs(J - 1))", "tolerance": 1e-9},
     {"name": "simple shear: σ11 = G γ²", "case": "simple_shear", "value": "stress_11", "expected": "G * F_12**2", "tolerance": 1e-9, "relative": true},
