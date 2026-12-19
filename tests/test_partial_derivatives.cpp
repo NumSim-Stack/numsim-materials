@@ -676,6 +676,26 @@ TEST(PartialDerivatives, ADerivativeRequestedAfterAnUpdateIsFilledAtOnce) {
   EXPECT_LT(distance(d, tensor4{tmech::dcontract(B4, A4)}), 1e-12) << "and by the next update";
 }
 
+struct throwing_partial {
+  using in = T;
+  using out = T;
+  static T value(T x) { return x; }
+  static T partial(T) { throw std::runtime_error("cannot fill the tangent"); }
+};
+
+TEST(PartialDerivatives, ThrowingPartialFailsTheWholeUpdate) {
+  chain c;
+  c.node<throwing_partial>("t", "temperature::state", "on_request");
+  c.ctx.finalize();
+  c.ctx.derivative<T>("t", "y", "temperature", "state");
+  EXPECT_THROW(c.load(x0, s0), std::runtime_error);
+  EXPECT_TRUE(c.ctx.failed());
+  EXPECT_THROW(c.ctx.commit(), std::logic_error);
+  EXPECT_THROW(c.ctx.update(), std::logic_error);
+  c.ctx.revert();
+  EXPECT_FALSE(c.ctx.failed());
+}
+
 TEST(PartialDerivatives, ADerivativeFromACallbackIsRefused) {
   chain c;
   c.node<map_a>("a", "strain::strain");

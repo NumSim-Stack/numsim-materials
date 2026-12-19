@@ -1307,6 +1307,16 @@ TEST(ResidualSystemTangent, ASingularJacobianAtTheConvergedPointThrowsACutbackNa
   EXPECT_TRUE(std::isnan(dx)) << "no half-folded derivative";
 }
 
+TEST(ResidualSystemTangent, SingularLateDerivativeAlsoBlocksCommit) {
+  row_rig<square_row> rig{"newton", 50, 1e-10, 0};
+  rig.load->bind(0, 0);
+  rig.ctx.update();
+  EXPECT_THROW(rig.ctx.derivative<T>("solver", "x", "load", "state"), nm::cutback_error);
+  EXPECT_TRUE(rig.ctx.failed());
+  EXPECT_THROW(rig.ctx.commit(), std::logic_error);
+  EXPECT_NO_THROW(rig.ctx.revert());
+}
+
 TEST(ResidualSystemTangent, ASeedThatIsAMemberOutputOfAPassedSystemThrows) {
   strain_rig rig;
   auto const message{thrown<std::logic_error>([&] { rig.ctx.derivative<T>("solver", "g", "sys", "rg"); })};
