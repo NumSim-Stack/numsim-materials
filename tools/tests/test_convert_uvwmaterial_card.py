@@ -85,8 +85,9 @@ class ConvertTest(unittest.TestCase):
         top = by_name(convert({**SHORT_FIBRE, "integration_precision": 7.0}, "sf"), "sf_tangent")
         self.assertIs(type(top["precision"]), int)
         self.assertEqual(top["precision"], 7)
-        with self.assertRaisesRegex(ValueError, "integration_precision"):
-            convert({**SHORT_FIBRE, "integration_precision": 7.5}, "sf")
+        for invalid in (7.5, True, "7", None, float("inf"), float("nan"), -1, 2**31):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "integration_precision"):
+                convert({**SHORT_FIBRE, "integration_precision": invalid}, "sf")
 
     def test_linear_rule_of_mixture_is_a_tangent_and_a_stress(self):
         doc = convert(LINEAR_ROM, "rom")

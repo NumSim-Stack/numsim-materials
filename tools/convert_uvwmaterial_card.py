@@ -289,9 +289,9 @@ class Converter:
 
     @staticmethod
     def integer(x, what: str) -> int:
-        """An integral number as an int: an integer parameter rejects 7.0 (#269)."""
-        if isinstance(x, bool) or not isinstance(x, (int, float)) or x != int(x):
-            raise ValueError(f"{what} must be an integer, got {x!r}")
+        """Convert an integral Lebedev degree to a nonnegative C++ int."""
+        if not (type(x) is int or isinstance(x, float) and x.is_integer()) or not 0 <= x <= 2**31 - 1:
+            raise ValueError(f"{what} must be an integer in [0, 2147483647], got {x!r}")
         return int(x)
 
     @staticmethod
