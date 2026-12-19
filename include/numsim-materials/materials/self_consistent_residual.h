@@ -4,6 +4,8 @@
 #include "numsim-materials/core/isotropize.h"
 #include "numsim-materials/core/material_base.h"
 #include "numsim-materials/mean_field/self_consistent.h"
+#include "numsim-materials/mean_field/isotropic_hill_gradient.h"
+#include <memory>
 #include <limits>
 #include <cmath>
 #include <map>
@@ -50,6 +52,8 @@ public:
       m_T.push_back(&base::template add_output<tensor4>("dilute_" + name));
       m_A.push_back(&base::template add_output<tensor4>("concentration_" + name));
     }
+    if (m_isotropic)
+      m_gradients.resize(m_P.size());
     base::add_callback(&self_consistent_residual::trial, m_C).reads(m_U, m_phase, m_fraction).partials(m_C, m_U, m_phase, m_fraction);
     base::add_callback(&self_consistent_residual::reference, m_B).reads(m_C).partials(m_B, m_C);
     auto p = base::add_callback(&self_consistent_residual::polarisation, m_P).reads(m_B);
@@ -135,10 +139,20 @@ private:
       auto &dP = base::partial(*m_P[r], m_B);
       if (first != r && base::want_partial(*m_P[first], m_B)) {
         dP = base::partial(*m_P[first], m_B);
+      } else if (m_isotropic && well_conditioned_reference()) {
+        auto &cache = m_gradients[first];
+        if (!cache)
+          cache = std::make_unique<gradient_cache>(m_rules[first]);
+        cache->evaluate(dP, m_B(0, 1, 0, 1), m_B(0, 0, 0, 0));
       } else {
         polarisation::hill_derivative_into<T>(m_rules[r], m_B, dP);
       }
     }
+  }
+  // Near acoustic singularities use the same numerical inversion as the value pass.
+  bool well_conditioned_reference() const {
+    T const shear = std::abs(m_B(0, 1, 0, 1)), axial = std::abs(m_B(0, 0, 0, 0));
+    return std::min(shear, axial) > std::sqrt(std::numeric_limits<T>::epsilon()) * std::max(shear, axial);
   }
   void dilute(std::size_t r) {
     tensor4 const D = m_phase[r]->get() - m_B;
@@ -202,6 +216,8 @@ private:
   std::vector<input_property<T, property_traits> const *> m_fraction;
   std::vector<tensor4 *> m_P, m_T, m_A;
   mean_field::phase_rules<Traits> m_rules;
+  using gradient_cache = mean_field::isotropic_hill_gradient<T>;
+  std::vector<std::unique_ptr<gradient_cache>> m_gradients;
 };
 
 } // namespace numsim::materials
