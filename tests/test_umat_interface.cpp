@@ -138,6 +138,7 @@ struct Registration {
     registry::instance().register_model("COLDNAME", build_deck_elastic, de);
     // One test only: it warms the cache itself, so a shared name would let
     // test order decide the outcome.
+    registry::instance().register_model("COUNTPROBE", build_deck_elastic, de);
     registry::instance().register_model("VALUEPROBE", build_deck_elastic, de);
 
     // Deliberately lower-case, to prove the registry folds case on both sides.
@@ -160,7 +161,7 @@ void call_umat(const std::string& name, T* stress, T* statev, T* ddsdde,
                int nshr, int ntens, int nstatv, T* pnewdt,
                const T* drot_in = nullptr, T* sse_io = nullptr,
                T* spd_io = nullptr, T* scd_io = nullptr,
-               const T* props_in = nullptr, int nprops_in = 0) {
+               const T* props_in = nullptr, int nprops_in = 0, int kinc = 1) {
   const fortran_name cm(name);
   T sse_local = 0, spd_local = 0, scd_local = 0;
   T* sse = sse_io ? sse_io : &sse_local;
@@ -180,7 +181,7 @@ void call_umat(const std::string& name, T* stress, T* statev, T* ddsdde,
   const T celent = 1.0;
   const T dfgrd0[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   const T dfgrd1[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  const int noel = 1, npt = 1, layer = 1, kspt = 1, jstep = 1, kinc = 1;
+  const int noel = 1, npt = 1, layer = 1, kspt = 1, jstep = 1;
 
   entry_point(stress, statev, ddsdde, sse, spd, scd, &rpl, ddsddt.data(),
         drplde.data(), &drpldt, stran, dstran, time, &dtime, &temp, &dtemp,
@@ -225,7 +226,7 @@ TEST(UmatInterface, DrivesJ2ThroughTheFortranEntryPoint) {
   T stran[6] = {0, 0, 0, 0, 0, 0};
   const T dstran[6] = {0.01, -0.0025, 0.0, 0.005, 0.0, 0.0};
 
-  T stress[6], ddsdde[36], pnewdt = 1.0;
+  T stress[6]{}, ddsdde[36], pnewdt = 1.0;
   for (int step = 0; step < 40; ++step) {
     call_umat("J2STEEL", stress, statev.data(), ddsdde, stran, dstran,
               0.1 * step, 0.1, 3, 3, 6, static_cast<int>(statev.size()),
@@ -289,7 +290,7 @@ TEST(UmatInterface, PlaneStressThroughTheFortranEntryPoint) {
   T stran[3] = {0, 0, 0};
   const T dstran[3] = {0.01, -0.002, 0.004};
 
-  T stress[3], ddsdde[9], pnewdt = 1.0;
+  T stress[3]{}, ddsdde[9], pnewdt = 1.0;
   for (int step = 0; step < 30; ++step) {
     call_umat("J2STEEL", stress, statev.data(), ddsdde, stran, dstran,
               0.1 * step, 0.1, 2, 1, 3, static_cast<int>(statev.size()),
@@ -322,6 +323,45 @@ struct FatalProbe {
   ~FatalProbe() { u::set_fatal_handler(nullptr); }
 };
 
+TEST(UmatInterface, RejectsInitialStressBeforeMaterialEvaluation) {
+  FatalProbe probe;
+  const T strain[6]{};
+  const T increment[6]{0.001};
+  for (int ntens : {3, 6}) {
+    const bool plane_stress = ntens == 3;
+    const int ndi = plane_stress ? 2 : 3;
+    const int nshr = plane_stress ? 1 : 3;
+    std::vector<T> statev(plane_stress ? 8 : 7, 0.0);
+    T stress[6]{}, ddsdde[36]{}, pnewdt = 1.0;
+    stress[ntens - 1] = 0.1;
+    std::fill_n(ddsdde, ntens * ntens, 42.0);
+    call_umat("J2STEEL", stress, statev.data(), ddsdde, strain, increment, 0.0,
+              0.1, ndi, nshr, ntens, static_cast<int>(statev.size()), &pnewdt);
+
+    EXPECT_EQ(FatalProbe::count, plane_stress ? 1 : 2);
+    EXPECT_NE(FatalProbe::last.find("nonzero initial STRESS"), std::string::npos);
+    EXPECT_DOUBLE_EQ(pnewdt, 1.0);
+    for (int i = 0; i < ntens; ++i) EXPECT_DOUBLE_EQ(stress[i], 0.0);
+    for (int i = 0; i < ntens * ntens; ++i) EXPECT_DOUBLE_EQ(ddsdde[i], 0.0);
+  }
+}
+
+TEST(UmatInterface, AcceptsOldStressDuringLaterIncrementsAndPreprocessing) {
+  FatalProbe probe;
+  std::vector<T> statev(7, 0.0);
+  const T strain[6]{}, increment[6]{0.001};
+  T stress[6]{0.1}, ddsdde[36]{}, pnewdt = 1.0;
+  call_umat("J2STEEL", stress, statev.data(), ddsdde, strain, increment, 0.1,
+            0.1, 3, 3, 6, 7, &pnewdt);
+  EXPECT_EQ(FatalProbe::count, 0);
+  EXPECT_GT(ddsdde[0], 0.0);
+
+  call_umat("J2STEEL", stress, statev.data(), ddsdde, strain, increment, 0.0,
+            0.1, 3, 3, 6, 7, &pnewdt, nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0);
+  EXPECT_EQ(FatalProbe::count, 0);
+  EXPECT_GT(ddsdde[0], 0.0);
+}
+
 /// An unknown CMNAME is unrecoverable. Previously this returned normally with
 /// PNEWDT untouched, leaving DDSDDE at whatever the caller's buffer happened to
 /// contain — Abaqus would then solve on with a garbage tangent. It must now
@@ -334,11 +374,11 @@ TEST(UmatInterface, UnknownMaterialIsFatal) {
   const T dstran[6] = {0.001, 0, 0, 0, 0, 0};
 
   // Poison the outputs: a correct implementation must not leave these behind.
-  T stress[6], ddsdde[36], pnewdt = 1.0;
+  T stress[6]{}, ddsdde[36], pnewdt = 1.0;
   for (auto& v : stress) v = -999.0;
   for (auto& v : ddsdde) v = -999.0;
 
-  call_umat("NOSUCHMATERIAL", stress, statev.data(), ddsdde, stran, dstran, 0.0,
+  call_umat("NOSUCHMATERIAL", stress, statev.data(), ddsdde, stran, dstran, 0.1,
             0.1, 3, 3, 6, 7, &pnewdt);
 
   EXPECT_EQ(FatalProbe::count, 1) << "the analysis must be terminated";
@@ -448,7 +488,7 @@ TEST(UmatInterface, ConcurrentCallsAgreeWithSingleThreadedResult) {
   auto drive = [&dstran](int steps) {
     std::vector<T> statev(7, 0.0);
     T stran[6] = {0, 0, 0, 0, 0, 0};
-    T stress[6], ddsdde[36], pnewdt = 1.0;
+    T stress[6]{}, ddsdde[36], pnewdt = 1.0;
     for (int step = 0; step < steps; ++step) {
       call_umat("J2STEEL", stress, statev.data(), ddsdde, stran, dstran,
                 0.1 * step, 0.1, 3, 3, 6, static_cast<int>(statev.size()),
@@ -497,7 +537,7 @@ TEST(UmatInterface, ForwardsDrotThroughTheEntryPoint) {
   auto drive = [&dstran](const T* rot_last_step) {
     std::vector<T> statev(7, 0.0);
     T stran[6] = {0, 0, 0, 0, 0, 0};
-    T stress[6], ddsdde[36], pnewdt = 1.0;
+    T stress[6]{}, ddsdde[36], pnewdt = 1.0;
     for (int step = 0; step < 41; ++step) {
       const bool last = (step == 40);
       call_umat("J2STEEL", stress, statev.data(), ddsdde, stran, dstran,
@@ -568,7 +608,7 @@ TEST(UmatInterface, PassesTotalTimeAndIncrementToTheMaterial) {
   std::vector<T> statev(1, 0.0);
   const T stran[6] = {0, 0, 0, 0, 0, 0};
   const T dstran[6] = {0, 0, 0, 0, 0, 0};
-  T stress[6], ddsdde[36], pnewdt = 1.0;
+  T stress[6]{}, ddsdde[36], pnewdt = 1.0;
 
   // Step time 2.5, total time 11.0 — deliberately different, which is what the
   // old fixture (both slots equal) could not distinguish.
@@ -696,7 +736,7 @@ TEST(UmatInterface, MaterialConstantsComeFromPropsNotTheBuilder) {
     std::vector<T> statev(1, 0.0);
     const T stran[6] = {0, 0, 0, 0, 0, 0};
     const T dstran[6] = {0.001, 0, 0, 0, 0, 0};
-    T stress[6], ddsdde[36], pnewdt = 1.0;
+    T stress[6]{}, ddsdde[36], pnewdt = 1.0;
     call_umat(name, stress, statev.data(), ddsdde, stran, dstran, 0.0, 0.1, 3,
               3, 6, 0, &pnewdt, nullptr, nullptr, nullptr, nullptr, props,
               nprops);
@@ -747,12 +787,12 @@ TEST(UmatInterface, ChangingNpropsForTheSameNameIsFatal) {
   const T three[3] = {100.0, 40.0, 7.0};
 
   // Builds the context with 2 constants.
-  call_umat("STIFF", stress, statev.data(), ddsdde, stran, dstran, 0.0, 0.1, 3,
+  call_umat("COUNTPROBE", stress, statev.data(), ddsdde, stran, dstran, 0.0, 0.1, 3,
             3, 6, 0, &pnewdt, nullptr, nullptr, nullptr, nullptr, two, 2);
   ASSERT_EQ(FatalProbe::count, 0);
 
   // Same name, different count.
-  call_umat("STIFF", stress, statev.data(), ddsdde, stran, dstran, 0.0, 0.1, 3,
+  call_umat("COUNTPROBE", stress, statev.data(), ddsdde, stran, dstran, 0.1, 0.1, 3,
             3, 6, 0, &pnewdt, nullptr, nullptr, nullptr, nullptr, three, 3);
   EXPECT_EQ(FatalProbe::count, 1);
   // Both counts, so NPROPS=3 is not left to be matched against one number.
@@ -781,7 +821,7 @@ TEST(UmatInterface, ChangingPropsValuesForTheSameNameIsFatal) {
   ASSERT_NEAR(ddsdde[0], 100.0 + 4.0 * 40.0 / 3.0, 1e-9);
 
   // Same name, same count, different values.
-  call_umat("VALUEPROBE", stress, statev.data(), ddsdde, stran, dstran, 0.0, 0.1,
+  call_umat("VALUEPROBE", stress, statev.data(), ddsdde, stran, dstran, 0.1, 0.1,
             3, 3, 6, 0, &pnewdt, nullptr, nullptr, nullptr, nullptr, stiff, 2);
   EXPECT_EQ(FatalProbe::count, 1)
       << "a same-length PROPS with different numbers must be reported, not "

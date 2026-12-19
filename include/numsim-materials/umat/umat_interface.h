@@ -407,6 +407,7 @@ struct dispatch_args {
   int ntens{0};
   int nstatv{0};
   int nprops{0};
+  bool check_initial_stress{false}; ///< Abaqus analysis increment. CalculiX checks BETA separately.
 };
 
 template <typename Traits>
@@ -431,6 +432,14 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
       throw fatal_error("numsim UMAT: NTENS=" + std::to_string(a.ntens) +
                         " is inconsistent with NDI/NSHR for material '" +
                         std::string(name) + "'");
+
+    // Abaqus supplies the prescribed initial stress in STRESS at time zero.
+    // These graphs recompute stress from strain and history, so fail before
+    // evaluation would overwrite an initial stress the law never used.
+    if (a.check_initial_stress && a.time[1] == T{} &&
+        std::ranges::any_of(std::span{a.stress, n}, [](T component) { return component != T{}; }))
+      throw fatal_error("numsim UMAT: nonzero initial STRESS is unsupported "
+                        "(*INITIAL CONDITIONS, TYPE=STRESS)");
 
     typename umat_registry<Traits>::call c;
     c.stran = {a.stran, n};
@@ -562,12 +571,15 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
 ///   CELENT         Mesh-regularised softening/damage needs it.
 ///   NOEL, NPT,     Identify the point; only needed for diagnostics or
 ///   LAYER, KSPT    point-dependent behaviour.
-///   JSTEP, KINC    JSTEP(4) flags a linear-perturbation step. Ignoring it means
+///   JSTEP          JSTEP(4) flags a linear-perturbation step. Ignoring it means
 ///                  a perturbation step gets the full nonlinear update and a
 ///                  STATEV write; Abaqus restores the base state afterwards, so
 ///                  this is not corruption, but the returned Jacobian is the
 ///                  elastic-plastic tangent rather than the base-state elastic
 ///                  one.
+///
+/// KINC=0 preprocessing calls bypass the initial-stress check. In an
+/// analysis increment, nonzero STRESS at zero total time is unsupported.
 ///
 /// Deck-side requirement not visible from this code: a UMAT used for beams or
 /// shells that compute transverse shear energy must have the transverse shear
@@ -586,7 +598,7 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
       const double* /*CELENT*/, const double* /*DFGRD0*/,                      \
       const double* /*DFGRD1*/, const int* /*NOEL*/, const int* /*NPT*/,       \
       const int* /*LAYER*/, const int* /*KSPT*/, const int* /*JSTEP*/,         \
-      const int* /*KINC*/, NUMSIM_MATERIALS_FORTRAN_STRLEN CMNAME_LEN) {       \
+      const int* KINC, NUMSIM_MATERIALS_FORTRAN_STRLEN CMNAME_LEN) {            \
     ::numsim::materials::umat::dispatch_args<double> a;                        \
     a.stress = STRESS;  a.statev = STATEV;  a.ddsdde = DDSDDE;                 \
     a.sse = SSE;        a.spd = SPD;        a.scd = SCD;                       \
@@ -596,6 +608,7 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
     a.cmname_len = static_cast<std::size_t>(CMNAME_LEN);                       \
     a.props = PROPS;    a.nprops = *NPROPS;                                    \
     a.ndi = *NDI;  a.nshr = *NSHR;  a.ntens = *NTENS;  a.nstatv = *NSTATV;     \
+    a.check_initial_stress = KINC && *KINC > 0;                               \
     ::numsim::materials::umat::umat_dispatch<TRAITS>(a);                       \
   }                                                                            \
   NUMSIM_MATERIALS_DEFINE_UMAT_WINDOWS_NAME
