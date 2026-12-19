@@ -1,6 +1,7 @@
 #ifndef JSON_MODEL_H
 #define JSON_MODEL_H
 
+#include "numsim-materials/core/register_type.h"
 #include <algorithm>
 #include <cstddef>
 #include <mutex>
@@ -54,11 +55,11 @@ namespace numsim::materials::umat {
 template <typename Traits>
 void register_umat_materials() {
   auto& factory = material_factory<Traits>::instance();
-  factory.template register_type<external_strain_source<Traits>>(
+  numsim::materials::register_type_checked<external_strain_source<Traits>>(factory,
       "external_strain_source");
-  factory.template register_type<external_scalar_source<Traits>>(
+  numsim::materials::register_type_checked<external_scalar_source<Traits>>(factory,
       "external_scalar_source");
-  factory.template register_type<external_deformation_gradient_source<Traits>>(
+  numsim::materials::register_type_checked<external_deformation_gradient_source<Traits>>(factory,
       "external_deformation_gradient_source");
 }
 

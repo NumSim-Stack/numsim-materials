@@ -1,3 +1,4 @@
+#include "numsim-materials/core/register_type.h"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
@@ -769,8 +770,8 @@ private:
 /// A strain (or F) driven point of the material `type`, with its failure rule: limit 0.0025.
 json limited_report(std::string const &type, std::string const &extra = "") {
   static bool const registered{[] {
-    nm::material_factory<policy>::instance().register_type<increment_limited<policy>>("increment_limited");
-    nm::material_factory<policy>::instance().register_type<f_limited<policy>>("f_limited");
+    numsim::materials::register_type_checked<increment_limited<policy>>(nm::material_factory<policy>::instance(), "increment_limited");
+    numsim::materials::register_type_checked<f_limited<policy>>(nm::material_factory<policy>::instance(), "f_limited");
     return true;
   }()};
   static_cast<void>(registered);

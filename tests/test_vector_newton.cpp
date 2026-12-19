@@ -1,3 +1,4 @@
+#include "numsim-materials/core/register_type.h"
 #include <gtest/gtest.h>
 #include <cmath>
 #include <memory>
@@ -952,8 +953,7 @@ TEST(VectorNewton, WorksWhenComputeIsBoundToAJacobianBlock) {
 #ifdef NUMSIM_HAVE_JSON
 TEST(VectorNewtonJson, ConfigMatchesHandWiredSetup) {
   register_default_materials<policy>();
-  material_factory<policy>::instance()
-      .template register_type<scalar_system_2>("scalar_system_2");
+  numsim::materials::register_type_checked<scalar_system_2>(material_factory<policy>::instance(), "scalar_system_2");
 
   const auto json = nlohmann::json::parse(R"({
     "materials": [
@@ -994,8 +994,7 @@ TEST(VectorNewtonJson, ConfigMatchesHandWiredSetup) {
 /// honest case.
 TEST(VectorNewtonJson, ReadsZeroBlocksAndKeepsTheRowColumnOrder) {
   register_default_materials<policy>();
-  material_factory<policy>::instance()
-      .template register_type<scalar_system_2>("scalar_system_2");
+  numsim::materials::register_type_checked<scalar_system_2>(material_factory<policy>::instance(), "scalar_system_2");
 
   auto build = [](ctx_type& ctx, const char* blocks) {
     const auto doc = nlohmann::json::parse(std::string(R"({

@@ -1,5 +1,6 @@
 // The registrar a plugin offers its materials to, and the entry-point body that runs the plugin's code against it,
 // in this process.
+#include "numsim-materials/core/register_type.h"
 #include <gtest/gtest.h>
 
 #include <stdexcept>
@@ -17,6 +18,19 @@ using policy = nm::material_policy_default;
 using registrar = nm::plugin::registrar<policy>;
 using factory_type = registrar::factory_type;
 
+TEST(PluginRegistrar, CheckedRegistrationRejectsAnotherType) {
+  factory_type factory;
+  nm::register_type_checked<nm::neo_hooke<policy>>(factory, "checked");
+  EXPECT_NO_THROW(nm::register_type_checked<nm::neo_hooke<policy>>(factory, "checked"));
+  try {
+    nm::register_type_checked<nm::saint_venant_kirchhoff<policy>>(factory, "checked");
+    FAIL() << "accepted a conflicting type";
+  } catch (std::logic_error const& error) {
+    EXPECT_NE(std::string(error.what()).find("checked"), std::string::npos);
+  }
+  EXPECT_EQ(factory.size(), 1u);
+}
+
 TEST(PluginRegistrar, AMaterialNeedsAName) {
   registrar offered;
   EXPECT_THROW(offered.add<nm::neo_hooke<policy>>(""), std::invalid_argument);
@@ -24,7 +38,7 @@ TEST(PluginRegistrar, AMaterialNeedsAName) {
 
 TEST(PluginRegistrar, ANameTakenInTheFactoryIsAConflict) {
   auto &factory{factory_type::instance()};
-  factory.register_type<nm::neo_hooke<policy>>("registrar_taken");
+  numsim::materials::register_type_checked<nm::neo_hooke<policy>>(factory, "registrar_taken");
   registrar offered;
   offered.add<nm::saint_venant_kirchhoff<policy>>("registrar_fresh").add<nm::neo_hooke<policy>>("registrar_taken");
   EXPECT_EQ(offered.conflict(factory), "registrar_taken");

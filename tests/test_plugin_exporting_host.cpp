@@ -1,6 +1,7 @@
 // A host that exports its symbols (-rdynamic, which libc++ under ELF needs) and defines demo::law itself, with
 // another required parameter than the plugin's demo::law. On ELF the plugin's material must still run its own copy.
 #define NUMSIM_TEST_ODR 3
+#include "numsim-materials/core/register_type.h"
 #include <gtest/gtest.h>
 
 #include <nlohmann/json.hpp>
@@ -31,7 +32,7 @@ void expect_own_copy(char const *plugin, std::string const &name) {
   GTEST_SKIP() << "Mach-O coalesces the weak definitions of an exporting host and a plugin: class names must be "
                   "unique in the process there (docs/plugins.md)";
 #endif
-  nm::object_store<policy>::factory_type::instance().register_type<demo::law<policy>>("demo_host");
+  numsim::materials::register_type_checked<demo::law<policy>>(nm::object_store<policy>::factory_type::instance(), "demo_host");
   EXPECT_EQ(creation_failure("demo_host", "value"), ""); // the host's own: requires "value"
   nm::plugin::load_plugin(plugin);
   EXPECT_EQ(creation_failure(name, "alpha"), "");        // the plugin's: requires "alpha"
