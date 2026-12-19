@@ -127,6 +127,8 @@ class self_consistent final : public kernel_base<self_consistent<Traits>, Traits
     void evaluate(std::span<phase_view<T> const> inputs, std::span<tensor> out) {
       tensor voigt;
       for (std::size_t i = 0; i < inputs.size(); ++i) {
+        if (!inputs[i].tangent)
+          throw std::invalid_argument("self_consistent: missing phase tangent at index " + std::to_string(i));
         phases[i]->C = *inputs[i].tangent;
         phases[i]->fraction = inputs[i].fraction;
         voigt += inputs[i].fraction * *inputs[i].tangent;

@@ -61,7 +61,9 @@ TEST(PolarisationDerivative, AnalyticalEshelbyValuesAndModulusPartials) {
       EXPECT_LT(relative(dK, bulk), 1e-7);
       EXPECT_LT(relative(dG, shear), 1e-7);
     }
-    tensor4 P;
+    tensor4 P, dK, dG;
+    EXPECT_NO_THROW(analytical.evaluate(P, 1e-200, 1e-200));
+    EXPECT_THROW(analytical.evaluate(P, 1e-200, 1e-200, &dK, &dG), nm::cutback_error);
     EXPECT_THROW(analytical.evaluate(P, 1., 0.), nm::cutback_error);
     EXPECT_THROW(analytical.evaluate(P, -4., 3.), nm::cutback_error);
     analytical.evaluate(P, 3., -0.5);
@@ -78,6 +80,10 @@ TEST(PolarisationDerivative, InvalidAcousticMatricesGiveCutbacksAtAnyScale) {
   C = nm::sym_identity<double, 3>();
   C(0, 0, 0, 0) = 1e-20;
   EXPECT_THROW((void)nm::polarisation::hill<double>(rule, C), nm::cutback_error);
+  // The inverse still fits, but the quadratic derivative does not.
+  C = 1e-200 * nm::sym_identity<double, 3>();
+  EXPECT_NO_THROW((void)nm::polarisation::hill<double>(rule, C));
+  EXPECT_THROW((void)nm::polarisation::hill_with_derivative<double>(rule, C), nm::cutback_error);
   for (double scale : {1e-120, 1e120}) {
     C = scale * nm::sym_identity<double, 3>();
     auto const P = nm::polarisation::hill<double>(rule, C);

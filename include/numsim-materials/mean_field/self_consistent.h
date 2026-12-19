@@ -88,6 +88,9 @@ class phase_rules {
 
 public:
   void add(rule nodes) {
+    // An empty integral would silently turn the scheme into Voigt averaging.
+    if (nodes.empty())
+      throw std::invalid_argument("self_consistent: empty polarisation rule");
     for (std::size_t i = 0; i < m_entries.size(); ++i) {
       auto const& candidate = m_entries[i];
       if (candidate.first != i) continue;

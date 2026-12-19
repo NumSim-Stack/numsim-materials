@@ -59,6 +59,10 @@ TEST(LegendreRules, GradedProlateCoordinatesRetainAccuracyAtLargeAspectRatios) {
   check(1e12,1e-10);
   check(1e4f,2e-6);
 }
+TEST(LegendreRules, RejectsInvalidRatiosBeforeComputingNodeCount) {
+  for (double ratio : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), 0., -1.})
+    EXPECT_THROW((pol::azimuth_count<double, pol::azimuth_mapping::balanced>(ratio, 32)), std::invalid_argument);
+}
 TEST(LegendreRules, RejectsOrdersBeforeNodeCountMultiplicationCanOverflow) {
   auto const order = std::numeric_limits<std::size_t>::max()/4 + 1;
   EXPECT_THROW((void)pol::legendre<double>({std::numeric_limits<double>::infinity(),1,1},identity(),order),std::invalid_argument);

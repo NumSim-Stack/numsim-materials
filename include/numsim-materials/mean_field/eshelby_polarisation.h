@@ -40,6 +40,10 @@ public:
       throw cutback_error("self_consistent: singular or non-finite isotropic acoustic tensor");
     T const a = T{1} / G, b = T{1} / axial;
     P = a * A + b * L;
+    // A representable polarisation can still have unrepresentable derivatives.
+    if (((dK || dG) && !std::isfinite(b * b)) ||
+        (dG && (!std::isfinite(a * a) || !std::isfinite(ratio * b * b))))
+      throw cutback_error("self_consistent: non-finite isotropic polarisation derivative");
     if (dK) *dK = -(b * b) * L;
     if (dG) *dG = -(a * a) * A - (ratio * b * b) * L;
   }

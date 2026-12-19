@@ -45,6 +45,9 @@ T azimuth_stretch(T ratio) {
 
 template <typename T, azimuth_mapping Mapping>
 std::size_t azimuth_count(T ratio, std::size_t minimum, std::size_t polar_points = 1) {
+  // A NaN resolution bypasses the upper bound and cannot be converted to size_t.
+  if (!(ratio > 0) || !std::isfinite(ratio))
+    throw std::invalid_argument("polarisation: azimuth ratio must be finite and positive");
   T const contrast{std::max(ratio, T{1} / ratio)};
   // The mapped weight varies over width s / ratio, while the direction varies over width 1 / s.
   T const resolution{Mapping == azimuth_mapping::balanced ? std::sqrt(contrast) : contrast};
@@ -166,6 +169,14 @@ void evaluate(std::span<node<T> const> rule, medium<T> const& C, medium<T>* P, g
   }
   if constexpr (!Differentiate)
     *P = tmech::dcontract(Is, tensor4{tmech::dcontract(*P, Is)});
+  // The inverse can be representable while its weighted sum or quadratic derivative overflows.
+  auto check_finite = [](auto const& tensor) {
+    for (std::size_t i = 0; i < tensor.size(); ++i)
+      if (!std::isfinite(tensor.raw_data()[i]))
+        throw cutback_error("polarisation: non-finite Hill tensor or derivative");
+  };
+  if (P) check_finite(*P);
+  if constexpr (Differentiate) check_finite(*dP);
 }
 } // namespace detail
 
@@ -308,6 +319,7 @@ template <typename T, azimuth_mapping Mapping = azimuth_mapping::balanced>
   constexpr T zero{1e-12};
   T const smallest{axes[idx[2]]};
   std::vector<node<T>> rule;
+  rule.reserve(nodes.size() / 2);
   for (auto const &q : nodes) {
     T const u[3]{T(q.x), T(q.y), T(q.z)};
     if (!(u[2] > zero || (u[2] > -zero && (u[1] > zero || (u[1] > -zero && u[0] > 0)))))
