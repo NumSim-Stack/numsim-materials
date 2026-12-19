@@ -1,0 +1,39 @@
+digraph scs {
+  graph [bgcolor="#fafcfe",pad=.32,ranksep=.50,nodesep=.42,fontname="DejaVu Sans Bold",fontsize=19,fontcolor="#122f49",label="Self-consistent homogenisation   /   class relationships",labelloc=t,labeljust=l]
+  node [shape=record,style=filled,fontname="DejaVu Sans",fontsize=11,color="#55758d",fillcolor="#e8f1fb",fontcolor="#102d47",margin="0.14,0.10"]
+  edge [fontname="DejaVu Sans",fontsize=10,color="#50677d",fontcolor="#27435b",arrowsize=.8]
+  global [label="{mean_field_composite_global|+ compute()\l}"]
+  local [label="{mean_field_strain|+ compute_concentrations()\l+ compute_strains()\l}"]
+  kernel [label="{«abstract»  kernel|+ bind(names)\l+ concentrations(phases, A)\l}"]
+  base [label="{«abstract»  kernel_base|# settings()\l}"]
+  scs [label="{self_consistent|+ bind(names)\l+ concentrations(phases, A)\l}",fillcolor="#bee9e1"]
+  graph_ [label="{self_consistent::graph|previous   0..1\l|+ evaluate(inputs, out)\l}",fillcolor="#bee9e1"]
+  ctx [label="{material_context|+ finalize()\l+ update()\l+ revert()\l}"]
+  engine [label="{property_engine|− solve()\l− step()\l− jacobian()\l}"]
+  phase [label="{self_consistent::source|C, fraction\l}"]
+  solver [label="{self_consistent::solver|+ residual_norm()\l+ picard_relaxation()\l}"]
+  control [label="{«interface»  system_iteration_control|+ residual_norm()\l+ picard_relaxation()\l}"]
+  residual [label="{self_consistent_residual|− trial()\l− dilute(r)\l− normalize()\l− concentration(r)\l− residual()\l}",fillcolor="#bee9e1"]
+  rules [label="{phase_rules|+ add(nodes)\l+ first(i)\l}",fillcolor="#fff0d6"]
+  iso [label="{eshelby_polarisation|A, L\l|+ evaluate(P, K, G, dK, dG)\l}",fillcolor="#fff0d6"]
+  shape [label="{«abstract»  shape|+ eshelby(ν)\l+ polarisation_rule(scheme)\l}",fillcolor="#fff0d6"]
+  edge [dir=both,arrowtail=diamond,arrowhead=none]
+  global -> kernel
+  local -> kernel
+  scs -> graph_ [label=" 0..1"]
+  graph_ -> ctx
+  ctx -> engine
+  ctx -> phase [label=" 1..*"]
+  ctx -> solver
+  ctx -> residual
+  residual -> rules [label=" anisotropic"]
+  residual -> iso [label=" isotropised    0..*"]
+  edge [arrowtail=empty]
+  kernel -> base
+  base -> scs
+  solver -> control [dir=forward,arrowhead=empty,style=dashed]
+  edge [dir=forward,arrowhead=vee,style=dashed]
+  engine -> control [label=" consults"]
+  residual -> shape [label=" binds"]
+  {rank=same; phase; residual; solver; engine}
+}

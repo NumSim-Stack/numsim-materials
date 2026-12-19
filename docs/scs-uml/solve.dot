@@ -1,0 +1,37 @@
+digraph solve {
+  graph [bgcolor="#fafcfe",pad=.32,nodesep=.32,ranksep=.30,fontname="DejaVu Sans Bold",fontsize=18,fontcolor="#122f49",label="SCS   /   one concentration solve",labelloc=t,labeljust=l]
+  node [shape=box,style="filled,rounded",fontname="DejaVu Sans",fontsize=11,color="#55758d",fillcolor="#e8f1fb",fontcolor="#102d47",margin="0.14,0.09"]
+  edge [fontname="DejaVu Sans",fontsize=10,color="#50677d",fontcolor="#27435b",arrowsize=.75]
+  start [shape=circle,width=.16,fixedsize=true,label="",fillcolor="#122f49",style=filled]
+  stop [shape=doublecircle,width=.18,fixedsize=true,label="",fillcolor="#122f49",style=filled]
+  data [label="Read phase stiffnesses and fractions\nSeed with last solution or Voigt"]
+  trial [label="Reconstruct trial stiffness C"]
+  ref [shape=diamond,label="Reference?",style=filled]
+  iso [label="Project C onto K and G\nEvaluate analytical Eshelby coefficients",fillcolor="#fff0d6"]
+  aniso [label="Use C as reference\nIntegrate Hill tensors by quadrature",fillcolor="#fff0d6"]
+  merge [shape=diamond,label="",width=.28,height=.18,style=filled]
+  residual [label="Compute dilute tensors and normalise\nEvaluate concentrations and residual R"]
+  norm [shape=diamond,label="Converged?",style=filled]
+  method [shape=diamond,label="Method?",style=filled]
+  newton [label="Assemble analytical Jacobian\nSolve J ΔU = −R and update U",fillcolor="#bee9e1"]
+  picard [label="Take a relaxed step\nU ← U − ω R",fillcolor="#bee9e1"]
+  loop [shape=diamond,label="",width=.28,height=.18,style=filled]
+  ok [label="Cache effective stiffness\nReturn phase concentrations",fillcolor="#bee9e1"]
+  fail [label="Revert private graph\nPropagate cutback",fillcolor="#fce2de"]
+  start -> data -> trial -> ref
+  ref -> iso [label="[isotropised]"]
+  ref -> aniso [label="[anisotropic]"]
+  iso -> merge
+  aniso -> merge
+  merge -> residual -> norm
+  norm -> ok [label="[yes]"]
+  norm -> fail [label="[invalid or exhausted]"]
+  norm -> method [label="[no, budget left]"]
+  method -> newton [label="[Newton]"]
+  method -> picard [label="[Picard]"]
+  picard -> loop
+  newton -> loop
+  loop:e -> trial:e [constraint=false]
+  ok -> stop
+  fail -> stop
+}

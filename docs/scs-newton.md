@@ -1,5 +1,7 @@
 # Self-consistent homogenization: derivatives and Newton solution
 
+See the [UML diagrams](scs-uml/README.md) for the classes and the shared Picard and Newton iteration.
+
 This document derives the equations implemented by [`self_consistent_residual`](../include/numsim-materials/materials/self_consistent_residual.h) and explains how the property graph builds their derivatives. It covers the physical residual, its complete linearization, the actual scaled Newton update, and sensitivities of the converged stiffness. For the generic tensor-space implementation see [Tensor spaces in the property graph](tensor-spaces.md); for a runnable wiring pattern see [the SCS JSON configuration](tensor-spaces.md#76-graph-implementation-and-configuration).
 
 See the [numerical validation report](scs-validation/README.md) for measured convergence, full Jacobian comparisons, implicit sensitivities and timings for both reference media.

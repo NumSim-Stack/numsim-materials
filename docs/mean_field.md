@@ -101,11 +101,14 @@ or orientations the Mori–Tanaka tangent loses its major symmetry — a propert
 
 ### Self-consistent
 
+See the [UML diagrams](scs-uml/README.md) for kernel ownership, solver control flow and phase updates.
+
 **Migrating an existing deck.** A kernel without `reference` now integrates the anisotropic medium.
 The previous implementation combined an isotropic Eshelby tensor with the full reference stiffness.
 Both new choices use one consistent medium, so recheck calibrated results, especially for elongated inclusions.
 For the inexpensive analytical Picard path, select `"reference": "isotropised"`. Custom shapes that implement
-only `eshelby()` still work on this path. The graph residual and anisotropic kernel require `polarisation_rule()`.
+only `eshelby()` work for both isotropised methods, including the standalone graph residual.
+The anisotropic reference requires `polarisation_rule()`.
 Elastic phase tangents need both minor symmetries. The graph rejects `none` and major-only producers at finalization.
 
 The global composite and `mean_field_strain` both accept the same `self_consistent` kernel. At binding it builds a private property graph with one input node per phase, a `self_consistent_residual` and a rank-four, minor-symmetric system unknown. Each call supplies the current phase tangents and fractions and returns the converged concentration tensors. The surrounding material still owns the stress calculation and phase histories.
