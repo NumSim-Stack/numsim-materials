@@ -1,5 +1,18 @@
+add_executable(scs_validation scs_validation.cpp)
+target_link_libraries(scs_validation PRIVATE numsim-materials::numsim-materials)
+numsim_target_warnings(scs_validation WERROR)
+
 add_executable(material_report material_report.cpp)
 target_link_libraries(material_report PRIVATE numsim-materials::numsim-materials)
+numsim_materials_enable_plugins(material_report)
+
+# Both reports run SCS sweeps. Unoptimized tmech expressions can exceed the report timeout.
+# Keep explicit optimization flags and named build types intact.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+   AND NOT CMAKE_CXX_FLAGS MATCHES "(^| )-O[0-9sgz]*( |$)")
+  target_compile_options(scs_validation PRIVATE -O1)
+  target_compile_options(material_report PRIVATE -O1)
+endif()
 
 # Every docs/materials/<material>/report.json as a regression test (checks only, no figures).
 if(NUMSIM_MATERIALS_BUILD_TESTS AND NOT NUMSIM_MATERIALS_REPORT_TESTS STREQUAL "OFF")
@@ -25,7 +38,10 @@ if(NUMSIM_MATERIALS_BUILD_TESTS AND NOT NUMSIM_MATERIALS_REPORT_TESTS STREQUAL "
   elseif(_numpy_missing)
     message(${_missing_level} "numsim-materials: numpy not found, the report tests are skipped")
   else()
+    set(_report_python ${Python3_EXECUTABLE})
+    set(_report_html ON)
     if(_matplotlib_missing)
+      set(_report_html OFF)
       message(${_missing_level} "numsim-materials: matplotlib not found, the report figure tests are skipped")
     endif()
     add_test(NAME report_script COMMAND ${Python3_EXECUTABLE} -m unittest discover -q -s tests -t .
@@ -33,6 +49,10 @@ if(NUMSIM_MATERIALS_BUILD_TESTS AND NOT NUMSIM_MATERIALS_REPORT_TESTS STREQUAL "
     add_test(NAME convert_uvwmaterial_card COMMAND ${Python3_EXECUTABLE} -m unittest discover -q -s tests -t .
              WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools)
     set(_report_tests report_script convert_uvwmaterial_card)
+    add_test(NAME report_scs_validation
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scs_report.py
+                     --tool $<TARGET_FILE:scs_validation> --check)
+    list(APPEND _report_tests report_scs_validation)
     file(GLOB _reports CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/docs/materials/*/report.json)
     foreach(_report IN LISTS _reports)
       get_filename_component(_dir ${_report} DIRECTORY)
@@ -46,4 +66,18 @@ if(NUMSIM_MATERIALS_BUILD_TESTS AND NOT NUMSIM_MATERIALS_REPORT_TESTS STREQUAL "
     set_tests_properties(${_report_tests} PROPERTIES LABELS report TIMEOUT 300
                          ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
   endif()
+
+  # neo_hooke loaded from a plugin: its report equals the built-in one's, and make_report.py renders it. A plugin
+  # that offers a built-in name is refused.
+  numsim_materials_add_plugin(report_plugin_neo_hooke HEADER plugin_neo_hooke_copy.h
+                              MATERIALS plugin_neo_hooke=report_plugin_test::neo_hooke_copy)
+  numsim_target_warnings(report_plugin_neo_hooke WERROR)
+  add_test(NAME report_plugin
+           COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:material_report> -DPLUGIN=$<TARGET_FILE:report_plugin_neo_hooke>
+                   -DCONFLICT=$<TARGET_FILE:plugin_conflict> -DDOCS=${PROJECT_SOURCE_DIR}/docs/materials
+                   -DWORK=${CMAKE_CURRENT_BINARY_DIR}/report_plugin "-DPYTHON=${_report_python}"
+                   -DMAKE_REPORT=${CMAKE_CURRENT_SOURCE_DIR}/make_report.py -DHTML=${_report_html}
+                   -P ${CMAKE_CURRENT_SOURCE_DIR}/plugin_report_test.cmake)
+  set_tests_properties(report_plugin PROPERTIES LABELS report TIMEOUT 300 ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
 endif()
+
