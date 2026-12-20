@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -9,6 +10,8 @@
 #include <thread>
 #include <vector>
 
+#include <Eigen/Cholesky>
+#include <Eigen/LU>
 #include <tmech/tmech.h>
 
 #include "numsim-materials/core/material_context.h"
@@ -19,6 +22,7 @@
 #include "numsim-materials/umat/calculix_interface.h"
 #include "numsim-materials/driver/external_state_source.h"
 #include "numsim-materials/umat/umat_interface.h"
+#include "generated/neo_hooke_model.h"
 #include "test_support.h"
 
 // umat_ is the reference path; the clx_* symbols are the adapter under test.
@@ -35,6 +39,9 @@ NUMSIM_MATERIALS_DEFINE_CALCULIX_BEHAVIOUR(
     numsim::materials::material_policy_default, clx_time_, "TIMEPROBE")
 NUMSIM_MATERIALS_DEFINE_CALCULIX_BEHAVIOUR(
     numsim::materials::material_policy_default, clx_throws_, "THROWSCLX")
+
+NUMSIM_MATERIALS_DEFINE_CALCULIX_BEHAVIOUR(
+    numsim::materials::material_policy_default, clx_neo_hooke_, "GENERATEDNEOHOOKE")
 
 namespace {
 
@@ -219,6 +226,8 @@ void build_asym(ctx_type& ctx, std::span<const double> /*props*/) {
 
 struct Registration {
   Registration() {
+    registry::instance().register_model("GENERATEDNEOHOOKE", nm::test::build_generated_neo_hooke, nm::test::generated_neo_hooke_config());
+
     registry::config el;
     el.strain_source = "stepper";
     el.stress_source = "elastic";
@@ -307,6 +316,8 @@ struct clx_call {
   T ttime = 0.0;  // total time at START of step
   const T* beta = nullptr;
   const T* mprops = nullptr;
+  const T* F_old = nullptr;
+  const T* F_new = nullptr;
   int nconst = 0;
   T pnewdt = -1.0;
 
@@ -325,8 +336,8 @@ struct clx_call {
     const T no_props = 0;
     const T* props_p = mprops ? mprops : &no_props;
 
-    fn(am.buf, &iel, &iint, &kode, props_p, emec, emec0, beta_p, ident, &voj,
-       ident, &vj, &ithermal, &t1l, &dtime, &time, &ttime, &icmd, &ielas, &mi1,
+    fn(am.buf, &iel, &iint, &kode, props_p, emec, emec0, beta_p, F_old ? F_old : ident, &voj,
+       F_new ? F_new : ident, &vj, &ithermal, &t1l, &dtime, &time, &ttime, &icmd, &ielas, &mi1,
        &nstatv, statev_old, statev_new, stress, stiff, &iorien, pgauss, orab,
        &pnewdt, &ipkon, 80);
   }
@@ -337,7 +348,9 @@ struct clx_call {
 void call_umat_reference(const std::string& name, T* stress, T* statev,
                          T* ddsdde, const T* stran, const T* dstran,
                          int nstatv, const T* props, int nprops,
-                         T total_time = 0.0, T dtime_in = 1.0) {
+                         T total_time = 0.0, T dtime_in = 1.0,
+                         const T* F_old = nullptr, const T* F_new = nullptr,
+                         T* cutback = nullptr) {
   const fortran_name cm(name);
   T sse = 0, spd = 0, scd = 0, rpl = 0, drpldt = 0, pnewdt = -1;
   T ddsddt[6] = {0}, drplde[6] = {0};
@@ -355,8 +368,111 @@ void call_umat_reference(const std::string& name, T* stress, T* statev,
   umat_(stress, statev, ddsdde, &sse, &spd, &scd, &rpl, ddsddt, drplde, &drpldt,
         stran, dstran, time, &dtime, &temp, &dtemp, &predef, &dpred, cm.buf,
         &ndi, &nshr, &ntens, &nstatv_v, props_p, &nprops_v, coords, identity,
-        &pnewdt, &celent, identity, identity, &noel, &npt, &layer, &kspt,
+        &pnewdt, &celent, F_old ? F_old : identity, F_new ? F_new : identity, &noel, &npt, &layer, &kspt,
         &jstep, &kinc, 80);
+  if (cutback) *cutback = pnewdt;
+}
+
+// Host ABI regressions use a deforming, non-diagonal cell with J != 1 so
+// transposition, using the old gradient and incorrect stress measures are observable.
+TEST(CalculiXInterface, GeneratedFiniteStrainLawThroughBothHostSymbols) {
+  using Matrix = Eigen::Matrix3d;
+  const Matrix identity = Matrix::Identity();
+  const Matrix F = (Matrix() << 1.23, 0.19, 0.04, -0.07, 0.94, 0.13, 0.06, 0.02, 1.11).finished();
+  const T J = F.determinant();
+  constexpr std::array<int, 6> rows{0, 1, 2, 0, 0, 1};
+  constexpr std::array<int, 6> cols{0, 1, 2, 1, 2, 2};
+
+  ctx_type context;
+  nm::test::build_generated_neo_hooke(context, {});
+  u::material_point_evaluator<policy> direct(context, nm::test::generated_neo_hooke_config());
+  const auto nominal = [&](const Matrix& gradient) {
+    tmech::tensor<T, 3, 2> old, next;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) {
+        old(i, j) = identity(i, j);
+        next(i, j) = gradient(i, j);
+      }
+    direct.evaluate_deformation_gradient(nullptr, old, next, 0.0, 1.0);
+    Matrix result;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) result(i, j) = direct.stress()(i, j);
+    return result;
+  };
+
+  const T zeros[6]{};
+  T abaqus_stress[6]{}, abaqus_tangent[36]{}, abaqus_cutback = 0;
+  T ccx_stress[6]{}, ccx_tangent[21]{};
+  call_umat_reference("GENERATEDNEOHOOKE", abaqus_stress, nullptr, abaqus_tangent, zeros, zeros, 0, nullptr, 0,
+                      0.0, 1.0, identity.data(), F.data(), &abaqus_cutback);
+  clx_call ccx;
+  ccx.F_old = identity.data();
+  ccx.F_new = F.data();
+  ccx.run(&clx_neo_hooke_, "GENERATEDNEOHOOKE", zeros, zeros, nullptr, nullptr, ccx_stress, ccx_tangent);
+  ASSERT_EQ(abaqus_cutback, -1.0);
+  ASSERT_EQ(ccx.pnewdt, -1.0);
+
+  const Matrix P = nominal(F);
+  const Matrix cauchy = P * F.transpose() / J;
+  const Matrix second_piola = F.inverse() * P;
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_NEAR(abaqus_stress[i], cauchy(rows[i], cols[i]), 1e-12);
+    EXPECT_NEAR(ccx_stress[i], second_piola(rows[i], cols[i]), 1e-12);
+  }
+
+  // Vary spatial strain with zero spin for Abaqus. For CalculiX vary the
+  // right Cauchy-Green tensor exactly, using a factorization independent of
+  // the implementation's differential of the deformation gradient.
+  constexpr T h = 1e-6;
+  const Matrix metric = F.transpose() * F;
+  const Matrix rotation = F * Matrix(metric.llt().matrixU()).inverse();
+  const auto pk2 = [&](const Matrix& C) -> Matrix {
+    const Matrix gradient = rotation * Matrix(C.llt().matrixU());
+    return gradient.inverse() * nominal(gradient);
+  };
+  for (int j = 0; j < 6; ++j) {
+    Matrix basis = Matrix::Zero();
+    basis(rows[j], cols[j]) = basis(cols[j], rows[j]) = j < 3 ? 1.0 : 0.5;
+    const Matrix plus = (identity + h * basis) * F;
+    const Matrix minus = (identity - h * basis) * F;
+    const Matrix d_tau_over_J = (nominal(plus) * plus.transpose() - nominal(minus) * minus.transpose()) / (2 * h * J);
+    const Matrix d_pk2 = (pk2(metric + 2 * h * basis) - pk2(metric - 2 * h * basis)) / (2 * h);
+    for (int i = 0; i < 6; ++i) {
+      EXPECT_NEAR(abaqus_tangent[i + 6 * j], d_tau_over_J(rows[i], cols[i]), 1e-7) << i << "," << j;
+      if (i <= j) {
+        EXPECT_NEAR(ccx_tangent[i + j * (j + 1) / 2], d_pk2(rows[i], cols[i]), 1e-7) << i << "," << j;
+      }
+    }
+  }
+}
+
+TEST(CalculiXInterface, FiniteStrainRejectsIncompleteBuffersAndCutsBackOnInversion) {
+  const T identity[9]{1., 0., 0., 0., 1., 0., 0., 0., 1.};
+  const T inverted[9]{-1., 0., 0., 0., 1., 0., 0., 0., 1.};
+  registry::call short_call;
+  EXPECT_THROW(registry::instance().evaluate("GENERATEDNEOHOOKE", {}, short_call,
+                                             {identity, identity}), u::fatal_error);
+
+  const T zeros[6]{};
+  T stress[6], tangent[21], abaqus_tangent[36], abaqus_cutback = 0;
+  std::fill_n(stress, 6, 9.0);
+  std::fill_n(tangent, 21, 9.0);
+  clx_call ccx;
+  ccx.ielas = 1;
+  ccx.F_old = identity;
+  ccx.F_new = inverted;
+  ccx.run(&clx_neo_hooke_, "GENERATEDNEOHOOKE", zeros, zeros, nullptr, nullptr, stress, tangent);
+  EXPECT_EQ(ccx.pnewdt, 0.25);
+  for (const auto value : stress) EXPECT_EQ(value, 0.0);
+  for (const auto value : tangent) EXPECT_EQ(value, 0.0);
+
+  T abaqus_stress[6]{};
+  std::fill_n(abaqus_tangent, 36, 9.0);
+  call_umat_reference("GENERATEDNEOHOOKE", abaqus_stress, nullptr, abaqus_tangent, zeros, zeros, 0,
+                      nullptr, 0, 0.0, 1.0, identity, inverted, &abaqus_cutback);
+  EXPECT_EQ(abaqus_cutback, 0.25);
+  for (const auto value : abaqus_stress) EXPECT_EQ(value, 0.0);
+  for (const auto value : abaqus_tangent) EXPECT_EQ(value, 0.0);
 }
 
 // ---------------------------------------------------------------------------

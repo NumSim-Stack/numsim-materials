@@ -136,7 +136,19 @@ Piola-Kirchhoff stress as `stress` and dP/dF as `tangent`, and
 `material_point_evaluator` evaluates them through
 `evaluate_deformation_gradient()` (config `deformation_gradient_source`
 instead of `strain_source`; `stress()` and `tangent()` are references to
-the graph's properties). The UMAT entry points stay small strain.
+the graph's properties).
+For a registered stateless hyperelastic model in a three-dimensional solid,
+the Abaqus UMAT reads `DFGRD0/DFGRD1` and returns Cauchy stress and the
+total-form Jacobian. The native CalculiX entry point reads `XOKL/XKL` in
+`NLGEOM` and returns PK2 stress with its Green–Lagrange tangent. Use these
+finite-strain modes with mechanical deformation and a compressible law.
+The host-specific ABI tests invoke both exported symbols and compare with
+a directly evaluated generated Neo-Hooke law.
+
+On Linux, set CMake's `NUMSIM_MATERIALS_CCX` to an external-behaviour-enabled
+CalculiX executable to add the single-element native integration test.
+Build the `calculix_generated_neo_hooke` target and run
+`ctest --output-on-failure -R '^calculix_generated_neo_hooke$'`.
 
 ## Material catalogue
 
