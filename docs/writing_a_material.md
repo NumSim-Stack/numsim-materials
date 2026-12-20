@@ -117,7 +117,17 @@ An indexed computation may instead bind a callable, for example
 Capture an index by value; captured references must remain valid for the lifetime of the material's
 properties. Separate callbacks let each phase declare only its own local dependencies.
 
-The handle then declares what the callback reads besides its parameters:
+Declare the callback in one chain, or save the handle by value when the declarations span
+multiple statements:
+
+```cpp
+auto handle = base::add_callback(&thermo_bar::compute_stress, m_stress, m_energy)
+                  .reads(m_strain, m_stiffness, m_thermal);
+handle.on_demand(m_energy);
+```
+
+The handle refers to the material and is used during construction. The declarations live in the material.
+The handle declares what the callback reads besides its parameters:
 
 | declaration | the callback reads | the engine |
 |---|---|---|
