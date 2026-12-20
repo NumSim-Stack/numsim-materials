@@ -44,8 +44,8 @@ include(cmake/numsim_bootstrap.cmake)
 include(NumSimDependency)
 include(NumSimWarnings)
 
-set(NUMSIM_MATERIALS_NUMSIM_CORE_TAG "30e5c20677080a90cd7168e8592e8036d408f7ea" CACHE STRING
-    "numsim-core revision to fetch; must include parameter_handler::for_each_key")
+set(NUMSIM_MATERIALS_NUMSIM_CORE_TAG "v1.8.0" CACHE STRING
+    "numsim-core version or revision to fetch; v1.8.0 includes parameter_handler::for_each_key")
 set(NUMSIM_MATERIALS_TMECH_TAG "f8c8000d21d7f01d05c91b7562bc1b2fa29c34d8" CACHE STRING
     "tmech version (tag or commit) to fetch; tmech master after #43 (isotropic tensor functions of a functor object)")
 
@@ -54,7 +54,7 @@ numsim_dependency(numsim-core
   GIT_REPOSITORY https://github.com/NumSim-Stack/numsim-core.git
   GIT_TAG        ${NUMSIM_MATERIALS_NUMSIM_CORE_TAG}
   SIBLING        numsim-core
-  FIND_PACKAGE_ARGS 1.7 CONFIG
+  FIND_PACKAGE_ARGS 1.8 CONFIG
   OPTIONS NUMSIM_CORE_BUILD_TESTS=OFF NUMSIM_CORE_BUILD_EXAMPLES=OFF
           NUMSIM_CORE_INSTALL=${NUMSIM_MATERIALS_INSTALL})
 # The tag is cached: a build dir configured before a bump keeps fetching the old core.
@@ -63,8 +63,8 @@ if(NOT _nm_core_version AND EXISTS "${numsim-core_SOURCE_DIR}/project-meta-info.
   file(STRINGS "${numsim-core_SOURCE_DIR}/project-meta-info.in" _nm_core_version REGEX "project_version")
   string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" _nm_core_version "${_nm_core_version}")
 endif()
-if(_nm_core_version AND _nm_core_version VERSION_LESS 1.7.0)
-  message(FATAL_ERROR "numsim-core 1.7 or newer with parameter key traversal is required. "
+if(_nm_core_version AND _nm_core_version VERSION_LESS 1.8.0)
+  message(FATAL_ERROR "numsim-core 1.8 or newer is required for parameter key traversal. "
     "Update the dependency or configure a fresh build with NUMSIM_PREFER_SIBLINGS=OFF to use the pin.")
 endif()
 
