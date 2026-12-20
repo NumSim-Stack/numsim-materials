@@ -55,11 +55,14 @@ public:
         m_func(base::template get_parameter<std::string>("function")),
         m_tol(base::template get_parameter<value_type>("tolerance")),
         m_max_iter(base::template get_parameter<int>("max_iter")),
+        m_min_rcond(base::template get_parameter<value_type>(
+            "min_reciprocal_condition")),
         m_strain_derivative(
             base::template get_parameter<bool>("strain_derivative")),
         m_verify_zeros(base::template get_parameter<bool>("verify_zero_blocks")),
         m_graph_driven(base::template get_parameter<bool>("graph_driven"))
   {
+    validate_min_rcond();
     const auto& specs =
         base::template get_parameter<std::vector<unknown_spec>>("unknowns");
 
@@ -135,6 +138,8 @@ public:
     para.template insert<value_type>("tolerance")
         .template add<set_default>(value_type{1e-10});
     para.template insert<int>("max_iter").template add<set_default>(50);
+    para.template insert<value_type>("min_reciprocal_condition")
+        .template add<set_default>(value_type{0});
     // Opt-in: wires d_residual_<name>_d_strain inputs and produces
     // d_<name>_d_strain outputs, solved from the converged factorization.
     para.template insert<bool>("strain_derivative")
@@ -168,6 +173,8 @@ public:
 
   void solve() {
     m_converged = false;
+    m_ill_conditioned = false;
+    validate_min_rcond();
 
     // Cold start, every solve. This class used to seed from its own output
     // properties, which looks like a warm start and is not one.
@@ -206,22 +213,19 @@ public:
       refresh_sources();
       gather_residual();
 
-      if (m_R.template lpNorm<Eigen::Infinity>() < m_tol) {
-        m_converged = true;
-        gather_jacobian();      // factorize at the CONVERGED point so that
-        m_lu.compute(m_J);      // solve_with_factorization() is usable (#12)
-        if (m_strain_derivative) compute_strain_derivative();
+      if (!m_R.allFinite()) return;
+      const bool residual_converged =
+          m_R.template lpNorm<Eigen::Infinity>() < m_tol;
+      if (!residual_converged && iter == m_max_iter) return;
+
+      // The final factorization is also used for the consistent tangent (#12).
+      if (!factorize_jacobian()) return;
+      if (residual_converged) {
+        m_converged = !m_strain_derivative || compute_strain_derivative();
         return;
       }
-      if (iter == m_max_iter) return;
 
-      gather_jacobian();
-      m_lu.compute(m_J);
       m_dx = m_lu.solve(m_R);
-
-      // An exactly singular Jacobian divides by a zero pivot and leaves inf or
-      // NaN in dx. No residual check: the LU is backward stable, so J*dx - R is
-      // rounding noise whose size depends on the toolchain (FMA or not), see #21.
       if (!m_dx.allFinite()) return;
 
       m_x -= m_dx;
@@ -229,6 +233,9 @@ public:
   }
 
   [[nodiscard]] bool converged() const noexcept { return m_converged; }
+
+  /// Whether the last solve was rejected by the reciprocal condition threshold.
+  [[nodiscard]] bool ill_conditioned() const noexcept { return m_ill_conditioned; }
 
   /// Zero every output -- the unknowns and, when wired, their strain
   /// derivatives -- and mark the solver not converged, without solving.
@@ -242,6 +249,7 @@ public:
   /// to prevent.
   void reset() {
     m_converged = false;
+    m_ill_conditioned = false;
     m_x.setZero(m_N);
     scatter_state(m_x);
     if (m_strain_derivative) {
@@ -279,6 +287,28 @@ public:
   }
 
 private:
+  void validate_min_rcond() const {
+    if (!(m_min_rcond >= value_type{0} && m_min_rcond <= value_type{1}))
+      throw std::runtime_error(
+          "vector_newton '" + std::string(base::name()) +
+          "': min_reciprocal_condition must be finite and in [0, 1]");
+  }
+
+  bool factorize_jacobian() {
+    gather_jacobian();
+    if (!m_J.allFinite()) return false;
+    m_lu.compute(m_J);
+    const auto& lu = m_lu.matrixLU();
+    if (!lu.allFinite() || (lu.diagonal().array() == value_type{0}).any())
+      return false;
+
+    if (m_min_rcond > value_type{0}) {
+      const auto rcond = m_lu.rcond();
+      m_ill_conditioned = !std::isfinite(rcond) || rcond < m_min_rcond;
+    }
+    return !m_ill_conditioned;
+  }
+
   // --- input validation ----------------------------------------------------
 
   /// Pre-check every name string before a single property is created.
@@ -471,7 +501,7 @@ private:
   ///     dsigma/deps = dsigma/deps|_x + (dsigma/dx) : (dx/deps)
   ///
   /// Correct only if J is the EXACT dR/dx — see the note on 'zero_blocks'.
-  void compute_strain_derivative() {
+  bool compute_strain_derivative() {
     m_dR_de.setZero();
     std::size_t r = 0;
     for (auto& L : m_dR_de_layout) {
@@ -480,7 +510,9 @@ private:
     }
 
     m_dx_de.noalias() = -m_lu.solve(m_dR_de);
+    if (!m_dx_de.allFinite()) return false;
     scatter_strain_derivative();
+    return true;
   }
 
   /// Write m_dx_de into the d_<name>_d_strain outputs.
@@ -547,6 +579,7 @@ private:
   const std::string& m_func;
   const value_type& m_tol;
   const int& m_max_iter;
+  const value_type& m_min_rcond;
 
   std::vector<std::unique_ptr<state_layout_base<value_type>>> m_state;
   std::vector<std::unique_ptr<layout_base<value_type>>> m_residual;
@@ -569,6 +602,7 @@ private:
   std::vector<std::pair<std::size_t, std::size_t>> m_zero_ij;
   matrix_t m_dR_de, m_dx_de;
   Eigen::PartialPivLU<matrix_t> m_lu;
+  bool m_ill_conditioned{false};
   bool m_converged{false};
 };
 

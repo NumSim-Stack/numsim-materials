@@ -101,6 +101,15 @@ the closed form `Δλ = (q_tr − σ_0 − H_n)/(3G + C + H')` in one step from 
 trial seed. With `gamma > 0` the flow direction rotates during the step and the
 solve iterates; that is the case `vector_newton` exists for.
 
+The solver parameter `min_reciprocal_condition` accepts a finite value in
+`[0, 1]` and defaults to `0` (skip condition estimation). A positive value
+requires Eigen's reciprocal 1-norm condition estimate to meet the threshold
+both for Newton updates and for the final factorization used by the tangent.
+Choose the threshold for the units and scales of the assembled unknowns and
+residuals. A threshold rejection leaves `converged()` false and
+`ill_conditioned()` true. Nonfinite Jacobians or factors and zero LU pivots
+fail even with the default setting.
+
 ### `j2_rk_plasticity`
 
 Takes `K`, `G`, `sigma_0`, the two sources, plus `tolerance`, `max_iter` and a
