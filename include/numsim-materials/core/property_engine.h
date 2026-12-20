@@ -547,6 +547,11 @@ private:
         if (has_callback(prop) && !declared.contains(prop))
           for (auto const& input : mat->typed_inputs())
             add_input_edge(input.get(), prop, edge_kind::input);
+      // The residual system writes its unknowns without property callbacks.
+      for (auto const& system : mat->systems())
+        for (auto const* unknown : system.unknowns)
+          for (auto const* residual : system.residuals)
+            add_input_edge(residual, unknown, edge_kind::input);
     }
 
     // dependencies outside the inputs: what a driven callback reads globally, and the material behind a
