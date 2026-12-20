@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include <array>
+#include <concepts>
 #include <string>
 #include <tmech/tmech.h>
+#include <utility>
 #include <vector>
 #include "numsim-materials/core/material_context.h"
 #include "numsim-materials/materials/incremental_linear_elasticity.h"
@@ -56,6 +58,41 @@ TEST(EngineContracts, ExternalWritesAreVisibleAfterEveryUpdate) {
   ctx.update();
   EXPECT_NEAR(ctx.get<tensor2>("total", "stress")(0, 0), 2 * first, 1e-12);
   EXPECT_THROW(ctx.set_external("total", "stress", eps), std::invalid_argument);
+}
+
+class saved_callback_probe final : public nm::material_base<saved_callback_probe, policy> {
+  using base = nm::material_base<saved_callback_probe, policy>;
+  using handle = base::callback_handle<true>;
+
+  static_assert(std::same_as<decltype(std::declval<handle>().reads()), handle>);
+  static_assert(std::same_as<decltype(std::declval<handle>().reads().stateful()), handle>);
+  static_assert(std::same_as<decltype(std::declval<handle&>().stateful()), handle&>);
+
+public:
+  template <typename... Args>
+  explicit saved_callback_probe(Args&&... args)
+      : base(std::forward<Args>(args)...), m_value(base::add_output<T>("value")) {
+    auto saved = base::add_callback(&saved_callback_probe::compute, m_value).reads();
+    saved.stateful();
+  }
+
+private:
+  void compute() { m_value = ++m_calls; }
+
+  T& m_value;
+  int m_calls{0};
+};
+
+TEST(EngineContracts, ACallbackHandleCanBeSavedAndUsedInALaterStatement) {
+  ctx_type ctx;
+  param_type parameters;
+  parameters.insert<std::string>("name", "saved");
+  ctx.create<saved_callback_probe>(parameters);
+  ctx.finalize();
+  ctx.update();
+  EXPECT_DOUBLE_EQ(ctx.get<T>("saved", "value"), 1);
+  ctx.update();
+  EXPECT_DOUBLE_EQ(ctx.get<T>("saved", "value"), 2);
 }
 
 class parameter_write_probe final : public nm::material_base<parameter_write_probe, policy> {

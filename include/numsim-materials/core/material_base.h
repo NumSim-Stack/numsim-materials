@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #include <numsim-core/input_parameter_controller.h>
 #include <numsim-core/wrapper.h>
@@ -144,29 +145,43 @@ protected:
 
   /// A callback bound by add_callback() and the outputs it fills; their constness follows from its reads.
   /// Used in the constructor: the declarations it makes live in the material.
+  /// A chain started on a temporary returns a handle by value. A named handle
+  /// can be reused by reference while it and the material are alive.
   template <bool Verifiable>
   class callback_handle {
   public:
     explicit callback_handle(material_base& owner) : m_owner(owner) {}
 
     /// The callback reads the parameters and every input the material has at finalize().
-    callback_handle& reads_all_inputs() {
+    callback_handle& reads_all_inputs() & {
       m_owner.declare_reads_all(m_outputs, Verifiable);
       return *this;
     }
 
+    callback_handle reads_all_inputs() && {
+      reads_all_inputs();
+      return std::move(*this);
+    }
+
     [[deprecated("reads_all_inputs(): it declares the reads, constness follows from them")]]
-    callback_handle& constant()
+    callback_handle& constant() &
       requires Verifiable
     {
       return reads_all_inputs();
+    }
+
+    [[deprecated("reads_all_inputs(): it declares the reads, constness follows from them")]]
+    callback_handle constant() &&
+      requires Verifiable
+    {
+      return std::move(*this).reads_all_inputs();
     }
 
     /// The callback reads the parameters and `reads` only: inputs and outputs of this material, as references,
     /// pointers (null ones skipped) or ranges of pointers. It runs after the writers of the outputs it reads;
     /// its outputs are computed once while all reads are constant.
     template <typename... Reads>
-    callback_handle& reads(Reads const&... reads) {
+    callback_handle& reads(Reads const&... reads) & {
       std::vector<input_wire_base const*> inputs;
       std::vector<void const*> outputs;
       (sort_read(inputs, outputs, reads), ...);
@@ -174,27 +189,44 @@ protected:
       return *this;
     }
 
+    template <typename... Reads>
+    callback_handle reads(Reads const&... reads) && {
+      this->reads(reads...);
+      return std::move(*this);
+    }
+
     /// The callback reruns the callbacks behind these local inputs (update_source()): it runs after whatever
     /// they read globally, as backward_euler after the time step its residual reads. After reads().
     template <typename... Inputs>
-    callback_handle& drives(Inputs const&... inputs) {
+    callback_handle& drives(Inputs const&... inputs) & {
       std::vector<input_wire_base const*> driven;
       (collect(driven, inputs), ...);
       m_owner.declare_drives(m_outputs.front(), std::move(driven));
       return *this;
     }
 
+    template <typename... Inputs>
+    callback_handle drives(Inputs const&... inputs) && {
+      drives(inputs...);
+      return std::move(*this);
+    }
+
     /// The callback keeps state of its own or acts outside its outputs (it adds to its last value, records a
     /// row): it runs on every update, however constant its reads are.
-    callback_handle& stateful() {
+    callback_handle& stateful() & {
       m_owner.declare_stateful(m_outputs);
       return *this;
+    }
+
+    callback_handle stateful() && {
+      stateful();
+      return std::move(*this);
     }
 
     /// These outputs (not the first) are filled only while a node reads them: is_read() tells the callback, and a
     /// direct get() of one that no node reads throws.
     template <typename... Outputs>
-    callback_handle& on_demand(Outputs const&... outputs) {
+    callback_handle& on_demand(Outputs const&... outputs) & {
       std::vector<void const*> named;
       (collect(named, outputs), ...);
       for (auto const* output : named) {
@@ -205,35 +237,63 @@ protected:
       return *this;
     }
 
+    template <typename... Outputs>
+    callback_handle on_demand(Outputs const&... outputs) && {
+      on_demand(outputs...);
+      return std::move(*this);
+    }
+
     /// The callback fills d output / d read for each of `reads` (as in reads()) through partial() while
     /// want_partials() is true. After reads().
     template <typename Output, typename... Reads>
-    callback_handle& partials(Output const& output, Reads const&... reads) {
+    callback_handle& partials(Output const& output, Reads const&... reads) & {
       (each_read(reads, [&](auto const& read) { m_owner.declare_partial(m_outputs.front(), output, read); }), ...);
       return *this;
     }
 
+    template <typename Output, typename... Reads>
+    callback_handle partials(Output const& output, Reads const&... reads) && {
+      partials(output, reads...);
+      return std::move(*this);
+    }
+
     /// `fill`, a member function, fills the declared partials instead of the callback: the engine calls it only
     /// when a requested derivative reads them, at the values the callback left. After partials().
-    callback_handle& fills_partials(void (Derived::*fill)()) {
+    callback_handle& fills_partials(void (Derived::*fill)()) & {
       Derived& obj{static_cast<Derived&>(m_owner)};
       m_owner.declare_fill(m_outputs.front(), [&obj, fill] { (obj.*fill)(); });
       return *this;
     }
 
+    callback_handle fills_partials(void (Derived::*fill)()) && {
+      fills_partials(fill);
+      return std::move(*this);
+    }
+
     /// The outputs of the callback do not depend on `reads`: their partials are zero. After reads().
     template <typename... Reads>
-    callback_handle& independent_of(Reads const&... reads) {
+    callback_handle& independent_of(Reads const&... reads) & {
       (each_read(reads, [&](auto const& read) { m_owner.declare_independent(m_outputs.front(), read); }), ...);
       return *this;
     }
 
+    template <typename... Reads>
+    callback_handle independent_of(Reads const&... reads) && {
+      independent_of(reads...);
+      return std::move(*this);
+    }
+
     /// update() reruns the callbacks downstream of a local edge and upstream of `residual` (an output of this
     /// callback) until |residual| <= the parameter `tolerance`; cutback_error after the parameter `max_passes`.
-    callback_handle& converges(value_type const& residual, std::string const& tolerance, std::string const& max_passes) {
+    callback_handle& converges(value_type const& residual, std::string const& tolerance, std::string const& max_passes) & {
       m_owner.declare_converges(m_outputs, residual, m_owner.template get_parameter<value_type>(tolerance),
                                 m_owner.template get_parameter<int>(max_passes));
       return *this;
+    }
+
+    callback_handle converges(value_type const& residual, std::string const& tolerance, std::string const& max_passes) && {
+      converges(residual, tolerance, max_passes);
+      return std::move(*this);
     }
 
   private:
