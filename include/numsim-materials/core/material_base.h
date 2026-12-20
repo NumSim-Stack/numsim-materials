@@ -102,13 +102,15 @@ protected:
     return ref;
   }
 
-  template<typename T>
+  // Deduce the callback type so a numeric zero selects the initial-value overload.
+  template<typename T, typename Callback>
+    requires (std::is_member_function_pointer_v<Callback> &&
+              std::is_convertible_v<Callback, void (Derived::*)()>)
   [[deprecated("bind the callback with add_callback(&callback, output).reads(...)")]]
-  history_property<T>& add_history_output(std::string const& property_name, void (Derived::*callback)(),
-                                           T initial = T{}) {
+  history_property<T>& add_history_output(std::string const& property_name, Callback callback, T initial = T{}) {
     auto& ref = add_history_output<T>(property_name, std::move(initial));
     if (callback)
-      bind_callback(property_name, callback);
+      bind_callback(property_name, static_cast<void (Derived::*)()>(callback));
     return ref;
   }
 

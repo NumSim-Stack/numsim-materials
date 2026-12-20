@@ -26,6 +26,53 @@ using ctx_type = nm::material_context<policy>;
 using param_type = policy::ParameterHandler;
 using numsim::materials::test::add;
 
+// Keep exercising the legacy member-callback overload while it is public.
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+class history_initializer_probe final : public nm::material_base<history_initializer_probe, policy> {
+  using base = nm::material_base<history_initializer_probe, policy>;
+
+public:
+  template <typename... Args>
+  explicit history_initializer_probe(Args&&... args)
+      : base(std::forward<Args>(args)...),
+        m_zero(base::add_history_output<double>("zero", 0)),
+        m_legacy(base::add_history_output<double>("legacy", &history_initializer_probe::compute, 2.0)) {}
+
+  nm::history_property<double> const& zero() const { return m_zero; }
+  nm::history_property<double> const& legacy() const { return m_legacy; }
+
+private:
+  void compute() noexcept { m_legacy.new_value() = m_legacy.old_value() + 1.0; }
+  nm::history_property<double>& m_zero;
+  nm::history_property<double>& m_legacy;
+};
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
+TEST(HistoryCheckpoint, IntegerZeroInitializesDoubleHistory) {
+  ctx_type ctx;
+  param_type parameters;
+  parameters.insert<std::string>("name", "probe");
+  auto const& probe = ctx.create<history_initializer_probe>(parameters);
+  ctx.finalize();
+
+  EXPECT_DOUBLE_EQ(probe.zero().old_value(), 0.0);
+  EXPECT_DOUBLE_EQ(probe.zero().new_value(), 0.0);
+  EXPECT_DOUBLE_EQ(probe.legacy().old_value(), 2.0);
+  ctx.update();
+  EXPECT_DOUBLE_EQ(probe.zero().new_value(), 0.0);
+  EXPECT_DOUBLE_EQ(probe.legacy().new_value(), 3.0);
+}
+
 /// A rank-4 history "moment" summing strain ⊗ strain over the steps; throws a cutback_error above "limit".
 template <typename Traits>
 class moments final : public nm::material_base<moments<Traits>, Traits> {
