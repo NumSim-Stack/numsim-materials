@@ -270,17 +270,11 @@ The first output of a callback cannot be on demand. A host `get` of an unread on
 | state in a member (a counter, a last value) | debug: "changed although constant" | `.stateful()`, or make it a history output |
 | `.reads_all_inputs()` on a callback that does not use a varying input | never folded | `.reads(...)` with the inputs it uses |
 
-## 8. The deprecated declarations
+## 8. Migrating older material declarations
 
-These still compile, with a deprecation warning, until they are removed:
-
-| deprecated | instead |
-|---|---|
-| `add_output<T>(name, &callback)` | `add_output<T>(name)` + `add_callback(&callback, output).reads(...)` |
-| `add_history_output<T>(name, &callback, initial)` | `add_history_output<T>(name, initial)` + `add_callback(...)` |
-| `constant_output(output[, {inputs}])` | `.reads(inputs...)` on the callback that fills it |
-| `written_by(output, writer)` | pass the output to the writer's `add_callback(&callback, writer, output)` |
-| `runs_after(output, earlier)` | `.reads(earlier)` on the callback of `output` |
-| `.constant()` on a callback handle | `.reads_all_inputs()` |
-
-A callback bound the old way has no declared reads. The engine then orders it after every input of its material, never folds it unless `constant_output` says so, and does not check its reads.
+Use `add_output<T>(name)` or `add_history_output<T>(name, initial)` to create the properties.
+Bind each callback with `add_callback(&callback, outputs...)`, naming every output it writes.
+Declare each input and each own output the callback reads with `.reads(...)`, or use
+`.reads_all_inputs()` when the callback reads every input. These declarations determine the
+callback order and let the engine infer constant outputs. A callback with no read declaration
+is scheduled after all its inputs and runs on every update.

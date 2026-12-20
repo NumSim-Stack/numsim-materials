@@ -60,7 +60,7 @@ void add(ctx_type &ctx, std::string const &name, std::string const &from = {}, s
   ctx.create<node<policy>>(p);
 }
 
-/// Outputs named by parameters, so a test can give them awkward names; "self_order" makes it run after itself.
+/// Outputs named by parameters, so a test can give them awkward names.
 template <typename Traits>
 class odd final : public nm::material_base<odd<Traits>, Traits> {
 public:
@@ -71,18 +71,12 @@ public:
   explicit odd(Args &&...args)
       : base(std::forward<Args>(args)...), m_value(base::template add_output<T>(base::template get_parameter<std::string>("prop"))) {
     base::add_callback(&odd::compute, m_value).reads();
-    if (base::template get_parameter<bool>("self_order")) {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations" // the only way to order a callback behind itself
-      base::runs_after(m_value, m_value);
-#pragma GCC diagnostic pop
-    }
+
   }
 
   static input_parameter_controller parameters() {
     input_parameter_controller para{base::parameters()};
     nm::optional<std::string>(para, "prop", std::string{"value"});
-    nm::optional<bool>(para, "self_order", false);
     return para;
   }
 
@@ -274,23 +268,6 @@ TEST(GraphExport, JsonListsNodesAndEdges) {
   EXPECT_EQ(j.at("edges")[0].at("from"), "a::value");
   EXPECT_EQ(j.at("edges")[0].at("to"), "b::value");
   EXPECT_EQ(j.at("edges")[0].at("kind"), "declared read");
-}
-
-TEST(GraphExport, SelfLoopCycleIsNamed) {
-  ctx_type ctx;
-  param_type p;
-  p.insert<std::string>("name", "a");
-  p.insert<std::string>("prop", "value");
-  p.insert<bool>("self_order", true);
-  ctx.create<odd<policy>>(p);
-  try {
-    ctx.finalize();
-    FAIL() << "a self-loop must throw";
-  } catch (std::runtime_error const &e) {
-    std::string const what{e.what()};
-    EXPECT_NE(what.find("Circular dependency"), std::string::npos) << what;
-    EXPECT_NE(what.find("a::value -[callback order]-> a::value"), std::string::npos) << what;
-  }
 }
 
 TEST(GraphExport, UpstreamSurvivesASecondFinalize) {

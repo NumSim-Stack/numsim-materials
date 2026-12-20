@@ -173,7 +173,7 @@ inline constexpr std::uint32_t abi_version = 1;
 /// Bumped by hand whenever anything a plugin and its host share (material_interface, material_base, the property
 /// classes) changes in a way the layout table cannot see, such as a new virtual function; it tells two commits of
 /// one library version apart.
-inline constexpr std::uint32_t interface_version = 3;
+inline constexpr std::uint32_t interface_version = 4;
 
 inline constexpr char stamp_symbol[] = "numsim_materials_plugin_stamp";
 inline constexpr char register_symbol[] = "numsim_materials_plugin_register";
