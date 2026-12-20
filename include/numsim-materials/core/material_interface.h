@@ -722,7 +722,6 @@ protected:
       auto const& read{output_entry_of("reads", output)};
       if (std::ranges::contains(outputs, output))
         throw std::logic_error("reads(): '" + key_of(callback) + "' reads its own output '" + key_of(read) + "'");
-      m_callback_order.emplace_back(read.property, callback.property); // after its writer: writer -> read
       own_reads.push_back(read.property);
     }
     auto const entries{outputs | std::views::transform([this](void const* output) { return &output_entry_of("reads", output); }) |
@@ -730,6 +729,8 @@ protected:
     m_declared_reads.push_back({callback.property, inputs,
                                 entries | std::views::transform(&output_entry::property) | std::ranges::to<std::vector>(), {},
                                 own_reads});
+    for (auto const* read : own_reads)
+      m_callback_order.emplace_back(read, callback.property);
     if (verifiable && std::ranges::none_of(entries, [this](auto const* entry) {
           return entry->property->is_history() || std::ranges::contains(m_stateful, entry->property);
         }))

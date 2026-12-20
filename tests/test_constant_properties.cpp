@@ -13,7 +13,6 @@
 #include "numsim-materials/driver/external_state_source.h"
 #include "test_support.h"
 
-
 #define EXPECT_THAT_MESSAGE(statement, exception, text)                                                       \
   try {                                                                                                     \
     statement;                                                                                              \
@@ -528,7 +527,7 @@ TEST(ConstantProperties, AnUndeclaredGroupStillRunsAfterItsInput) {
   param_type p;
   p.insert<std::string>("source", "a");
   p.insert<bool>("constant", false);
-  auto& g = make_grouped(ctx, p);
+  auto &g = make_grouped(ctx, p);
   make(ctx, "a"); // create the producer after the consumer
   ctx.finalize();
   ctx.update();

@@ -93,21 +93,6 @@ protected:
     return base::template add_history<T>(property_name, std::move(initial), codec);
   }
 
-  /// `output` (as add_output returned it) is a function of the parameters and of the material's inputs only:
-  /// once they are constant too (over global edges), the engine computes it once instead of on every update.
-  template <detail::verifiable T>
-  [[deprecated("declare the reads of the callback filling it: add_callback(...).reads(...)")]]
-  void constant_output(T const& output) {
-    base::declare_constant(&output, std::nullopt);
-  }
-
-  /// As above, reading only `reads` of the inputs.
-  template <detail::verifiable T>
-  [[deprecated("declare the reads of the callback filling it: add_callback(...).reads(...)")]]
-  void constant_output(T const& output, std::vector<input_wire_base const*> reads) {
-    base::declare_constant(&output, std::move(reads));
-  }
-
   /// `output` (as add_output or add_history_output returned it), a tensor of rank 2 or 4, has no minor symmetry, as F:
   /// a derivative with respect to it keeps all its entries, and the partials of its readers are checked in all of them.
   template <typename V>
