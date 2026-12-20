@@ -182,7 +182,7 @@ public:
     });
   }
 
-  /// A property computed once: declared constant (material_base::constant_output) and reading only constants.
+  /// A property computed once: declared reads that are all constant, with a value that can be compared.
   bool is_constant(const property_base* prop) const { return m_constant.contains(prop); }
 
   /// Bumped by every write outside the graph (set_parameter, get_mutable): constants are recomputed.
@@ -525,7 +525,7 @@ private:
     for (auto* mat : interfaces)
       by_name[std::string(mat->name())] = mat;
 
-    // global inputs: to the callback declaring the read, to every other output of the material without a declaration
+    // Inputs go to their reader callbacks. A callback without a read declaration keeps its conservative input set.
     auto const add_input_edge{[&](input_wire_base const* input, const property_base* to, edge_kind kind) {
       auto const src_key{input->source_owner() + "::" + input->source_name()};
       auto const dst_key{prop_key(to->traits().id)};
@@ -544,7 +544,7 @@ private:
           add_input_edge(input, d.callback, edge_kind::declared_read);
       }
       for (auto* prop : mat->get_property_registry().produced_properties())
-        if (!declared.contains(prop))
+        if (has_callback(prop) && !declared.contains(prop))
           for (auto const& input : mat->typed_inputs())
             add_input_edge(input.get(), prop, edge_kind::input);
     }
@@ -694,7 +694,7 @@ private:
       out += " -[" + std::string{to_string(kinds.at({cycle[i], to}))} + "]-> " + to;
     }
     if (out.contains(to_string(edge_kind::callback_order)))
-      out += " (callback order: runs_after() or a read of the material's own output)";
+      out += " (callback order: a read of the material's own output)";
     return out;
   }
 
@@ -766,8 +766,7 @@ private:
                                     [&](const property_base* out) { return m_constant.contains(out); }));
       })};
       return targets_constant && std::ranges::all_of(d->own_reads, own_constant) &&
-             (d->reads ? std::ranges::all_of(*d->reads, reads_constant)
-                       : std::ranges::all_of(mat->typed_inputs(), reads_constant, [](auto const& input) { return input.get(); }));
+             std::ranges::all_of(d->reads, reads_constant);
     }};
     // in topological order, so every read is decided before its consumer
     m_constant.clear();
@@ -860,7 +859,7 @@ private:
       fill->filled = filled; // the outputs are checked unchanged below, so are the partials
     for (auto const& [check, d] : std::views::zip(checks, outputs))
       if (auto const verdict{check()}; verdict != detail::verdict::same)
-        throw std::logic_error("constant_output(): '" + mat->name() + "::" + d->output->traits().id.name + "' " +
+        throw std::logic_error("verify_constants(): '" + mat->name() + "::" + d->output->traits().id.name + "' " +
                                (verdict == detail::verdict::not_finite
                                     ? "is not finite"
                                     : "changed although constant: it reads more than its parameters and declared inputs"));

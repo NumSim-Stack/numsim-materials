@@ -230,11 +230,11 @@ public:
   using snapshot = std::function<std::function<detail::verdict()>()>;
   using deviation_probe = std::function<std::function<double()>()>;
 
-  /// An output declared a function of the parameters, of `reads` (all inputs when unset) and of the outputs
-  /// `own_reads` of this material (material_base::constant_output, callback_handle::reads).
+  /// An output declared a function of the parameters, of `reads` and of the outputs
+  /// `own_reads` declared through the callback handle.
   struct constant_declaration {
     property_base_type const* output;
-    std::optional<std::vector<input_wire_base const*>> reads;
+    std::vector<input_wire_base const*> reads;
     std::vector<property_base_type const*> own_reads;
     snapshot take;
   };
@@ -301,7 +301,7 @@ public:
   /// Throws when an output read by a callback of this material has no writer; at finalize(), when all are bound.
   void check_reads() const {
     for (auto const& [read, reader] : m_callback_order)
-      if (std::ranges::contains(m_read_declared, reader) && !read->traits().update &&
+      if (!read->traits().update &&
           !std::ranges::contains(m_written_by, read, &decltype(m_written_by)::value_type::first))
         throw std::logic_error("reads(): '" + m_name + "::" + read->traits().id.name + "' has no callback or writer to run after");
   }
@@ -676,19 +676,6 @@ protected:
     m_reads_all.push_back(m_declared_reads.back().callback);
   }
 
-  /// `output` is the value add_property() returned, its address identifies the property.
-  void declare_constant(void const* output, std::optional<std::vector<input_wire_base const*>> reads) {
-    auto const& entry{output_entry_of("constant_output", output)};
-    if (entry.property->is_history())
-      throw std::logic_error("constant_output(): '" + key_of(entry) + "' is history, never constant");
-    if (!entry.take)
-      throw std::logic_error("constant_output(): '" + key_of(entry) + "' has a type that cannot be compared");
-    if (reads)
-      check_inputs("constant_output", entry, *reads);
-    check_undeclared("constant_output", entry);
-    m_constant_outputs.push_back({entry.property, std::move(reads), {}, entry.take});
-  }
-
   /// Elasticity inputs require both minor symmetries. Optionally retain the exact
   /// producer symmetry for an identity partial, resolved once during finalization.
   void require_minor(input_wire_base const& input, tensor_symmetry* resolved = nullptr) {
@@ -727,9 +714,8 @@ protected:
   void declare_reads(std::vector<void const*> const& outputs, std::vector<input_wire_base const*> inputs,
                      std::vector<void const*> const& own, bool verifiable) {
     auto const& callback{output_entry_of("reads", outputs.front())};
-    if (std::ranges::contains(m_read_declared, callback.property))
+    if (std::ranges::contains(m_declared_reads, callback.property, &read_declaration::callback))
       throw std::logic_error("reads(): '" + key_of(callback) + "' declares its reads twice");
-    m_read_declared.push_back(callback.property);
     check_inputs("reads", callback, inputs);
     std::vector<property_base_type const*> own_reads;
     for (auto const* output : own) {
@@ -810,12 +796,12 @@ protected:
   }
 
   void declare_written_by(void const* output, void const* writer) {
-    auto const& out{output_entry_of("written_by", output)};
-    auto const& by{output_entry_of("written_by", writer)};
+    auto const& out{output_entry_of("add_callback", output)};
+    auto const& by{output_entry_of("add_callback", writer)};
     if (has_callback(out) || has_writer(out))
-      throw std::logic_error("written_by(): '" + key_of(out) + "' has a callback or a writer already");
+      throw std::logic_error("add_callback(): '" + key_of(out) + "' has a callback or a writer already");
     if (!has_callback(by))
-      throw std::logic_error("written_by(): '" + key_of(by) + "' has no callback to write with");
+      throw std::logic_error("add_callback(): '" + key_of(by) + "' has no callback to write with");
     m_written_by.emplace_back(out.property, by.property);
   }
 
@@ -826,15 +812,6 @@ protected:
   bool is_bound(void const* output) const {
     auto const& entry{output_entry_of("add_callback", output)};
     return has_callback(entry) || has_writer(entry);
-  }
-
-  void declare_order(void const* later, void const* earlier) {
-    auto const& first{output_entry_of("runs_after", earlier)};
-    auto const& second{output_entry_of("runs_after", later)};
-    for (auto const* entry : {&first, &second})
-      if (!has_callback(*entry))
-        throw std::logic_error("runs_after(): '" + key_of(*entry) + "' has no callback of its own to order");
-    m_callback_order.emplace_back(first.property, second.property);
   }
 
   /// Add a lazy reference to another material, resolved at finalize().
@@ -862,7 +839,6 @@ private:
   std::vector<constant_declaration> m_constant_outputs;
   std::unordered_map<property_base_type const*, tensor_symmetry> m_tensor_symmetries;
   std::vector<std::pair<input_wire_base const*, tensor_symmetry*>> m_minor_inputs;
-  std::vector<property_base_type const*> m_read_declared; ///< callbacks with declared reads
   std::vector<read_declaration> m_declared_reads;
   std::vector<property_base_type const*> m_stateful;      ///< outputs never constant
   std::vector<property_base_type const*> m_on_demand;     ///< outputs filled only when read

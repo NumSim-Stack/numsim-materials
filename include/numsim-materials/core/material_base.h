@@ -93,27 +93,6 @@ protected:
     return base::template add_history<T>(property_name, std::move(initial), codec);
   }
 
-  template<typename T>
-  [[deprecated("bind the callback with add_callback(&callback, output).reads(...)")]]
-  T& add_output(std::string const& property_name, void (Derived::*callback)()) {
-    auto& ref = add_output<T>(property_name);
-    if (callback)
-      bind_callback(property_name, callback);
-    return ref;
-  }
-
-  // Deduce the callback type so a numeric zero selects the initial-value overload.
-  template<typename T, typename Callback>
-    requires (std::is_member_function_pointer_v<Callback> &&
-              std::is_convertible_v<Callback, void (Derived::*)()>)
-  [[deprecated("bind the callback with add_callback(&callback, output).reads(...)")]]
-  history_property<T>& add_history_output(std::string const& property_name, Callback callback, T initial = T{}) {
-    auto& ref = add_history_output<T>(property_name, std::move(initial));
-    if (callback)
-      bind_callback(property_name, static_cast<void (Derived::*)()>(callback));
-    return ref;
-  }
-
   /// `output` (as add_output returned it) is a function of the parameters and of the material's inputs only:
   /// once they are constant too (over global edges), the engine computes it once instead of on every update.
   template <detail::verifiable T>
@@ -163,20 +142,6 @@ protected:
     callback_handle reads_all_inputs() && {
       reads_all_inputs();
       return std::move(*this);
-    }
-
-    [[deprecated("reads_all_inputs(): it declares the reads, constness follows from them")]]
-    callback_handle& constant() &
-      requires Verifiable
-    {
-      return reads_all_inputs();
-    }
-
-    [[deprecated("reads_all_inputs(): it declares the reads, constness follows from them")]]
-    callback_handle constant() &&
-      requires Verifiable
-    {
-      return std::move(*this).reads_all_inputs();
     }
 
     /// The callback reads the parameters and `reads` only: inputs and outputs of this material, as references,
@@ -354,21 +319,6 @@ protected:
     return handle;
   }
 
-  /// `output` has no callback of its own: the callback of `writer` fills it. Lets the engine skip a constant
-  /// callback while another callback of the material keeps running.
-  template <typename T, typename U>
-  [[deprecated("pass the output to the writer's add_callback(&callback, outputs...)")]]
-  void written_by(T const& output, U const& writer) {
-    base::declare_written_by(&output, &writer);
-  }
-
-  /// The callback of `output` runs after the callback of `earlier` (both outputs of this material).
-  template <typename T, typename U>
-  [[deprecated("declare the read of the earlier output: add_callback(...).reads(earlier)")]]
-  void runs_after(T const& output, U const& earlier) {
-    base::declare_order(&output, &earlier);
-  }
-
 private:
   /// `parameter` with the defaults applied, checked before the base reads "name": a missing name is listed with the rest.
   static parameter_handler checked(parameter_handler parameter) {
@@ -403,11 +353,6 @@ private:
   /// The lambda captures a reference to the derived material — the material
   /// must outlive its properties. This is guaranteed by material_context's
   /// member declaration order (m_store destroyed before m_properties).
-  void bind_callback(std::string const& property_name, void (Derived::*callback)()) {
-    Derived& obj = static_cast<Derived&>(*this);
-    bind_callback(property_name, [&obj, callback]() { (obj.*callback)(); });
-  }
-
   void bind_callback(std::string const& property_name, std::function<void()> callback) {
     auto p = base::m_property_handler.find(base::m_name, property_name);
     if (!p) throw std::logic_error("bind_callback(): missing output " + property_name);

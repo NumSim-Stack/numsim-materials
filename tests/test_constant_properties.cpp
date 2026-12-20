@@ -13,9 +13,6 @@
 #include "numsim-materials/driver/external_state_source.h"
 #include "test_support.h"
 
-// The fixtures below also test the deprecated declarations (constant_output, written_by, runs_after, a callback
-// passed to add_output) for as long as they exist.
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
 #define EXPECT_THAT_MESSAGE(statement, exception, text)                                                       \
   try {                                                                                                     \
@@ -48,7 +45,7 @@ public:
 
   template <typename... Args>
   explicit counter(Args &&...args)
-      : base(std::forward<Args>(args)...), m_value(base::template add_output<value_type>("value", &counter::compute)),
+      : base(std::forward<Args>(args)...), m_value(base::template add_output<value_type>("value")),
         m_factor(base::template get_parameter<value_type>("factor")) {
     auto const &source{base::template get_parameter<std::string>("source")};
     if (!source.empty())
@@ -60,15 +57,17 @@ public:
     auto const &other{base::template get_parameter<std::string>("other")};
     if (!other.empty())
       base::template add_input<value_type>(other, "state", nm::EdgeKind::Global);
-    if (base::template get_parameter<bool>("bogus"))
-      base::constant_output(m_factor);
-    if (base::template get_parameter<bool>("foreign"))
-      base::constant_output(m_value, {&m_foreign});
-    if (base::template get_parameter<bool>("constant")) {
-      if (base::template get_parameter<bool>("narrow"))
-        base::constant_output(m_value, {m_source});
+    auto const option = [this](char const* key) { return base::template get_parameter<bool>(key); };
+    if (option("bogus"))
+      base::add_callback(&counter::compute, m_factor);
+    auto callback = base::add_callback(&counter::compute, m_value);
+    if (option("foreign"))
+      callback.reads(m_foreign);
+    else if (option("constant")) {
+      if (option("narrow"))
+        callback.reads(m_source);
       else
-        base::constant_output(m_value);
+        callback.reads_all_inputs();
     }
   }
 
@@ -91,7 +90,7 @@ public:
 
   void compute() {
     if (base::template get_parameter<bool>("late"))
-      base::constant_output(m_value);
+      base::add_callback(&counter::compute, m_value).reads(m_source);
     ++calls;
     m_value = m_factor * (m_source ? m_source->get() : value_type{1}) + (m_hidden ? calls : 0);
     if (m_extra)
@@ -110,9 +109,8 @@ private:
 };
 
 /// Two callbacks: "slow" = factor * source (declared constant), also writing "slow_extra"; "fast" = slow * x
-/// for the varying "x". "attribute" names "slow_extra" written by "slow"; "extra_constant" declares it constant;
-/// "orphan" names a writer without a callback; "loose" orders "plain", which has none; "rewrite" names a second
-/// writer of "old".
+/// for the varying "x". "attribute" groups "slow_extra" with "slow"; "extra_constant" omits "x" from slow's reads.
+/// "rewrite" attempts to bind a second writer of "old".
 template <typename Traits>
 class two_callbacks final : public nm::material_base<two_callbacks<Traits>, Traits> {
 public:
@@ -122,31 +120,21 @@ public:
 
   template <typename... Args>
   explicit two_callbacks(Args &&...args)
-      : base(std::forward<Args>(args)...), m_slow(base::template add_output<value_type>("slow", &two_callbacks::compute_slow)),
+      : base(std::forward<Args>(args)...), m_slow(base::template add_output<value_type>("slow")),
         m_slow_extra(base::template add_output<value_type>("slow_extra")),
-        m_fast(base::template add_output<value_type>("fast", &two_callbacks::compute_fast)),
-        m_plain(base::template add_output<value_type>("plain")),
+        m_fast(base::template add_output<value_type>("fast")),
         m_old(base::template add_history_output<value_type>("old")),
         m_factor(base::template get_parameter<value_type>("factor")),
         m_source(base::template add_input<value_type>(base::template get_parameter<std::string>("source"), "value",
                                                       nm::EdgeKind::Global)),
         m_x(base::template add_input<value_type>(base::template get_parameter<std::string>("x"), "state", nm::EdgeKind::Global)) {
-    base::constant_output(m_slow, {&m_source});
-    base::constant_output(m_plain, {}); // set here, written by no callback
-    base::written_by(m_old, m_fast);
-    if (base::template get_parameter<bool>("extra_constant"))
-      base::constant_output(m_slow_extra, {&m_source});
-    if (base::template get_parameter<bool>("attribute"))
-      base::written_by(m_slow_extra, m_slow);
-    if (base::template get_parameter<bool>("orphan"))
-      base::written_by(m_slow_extra, m_plain);
-    base::runs_after(m_fast, m_slow);
-    if (base::template get_parameter<bool>("cycle"))
-      base::runs_after(m_slow, m_fast);
-    if (base::template get_parameter<bool>("loose"))
-      base::runs_after(m_plain, m_slow);
-    if (base::template get_parameter<bool>("rewrite"))
-      base::written_by(m_old, m_slow);
+    auto const option = [this](char const* key) { return base::template get_parameter<bool>(key); };
+    auto slow = base::add_callback(&two_callbacks::compute_slow, m_slow,
+                                   option("attribute") ? &m_slow_extra : nullptr,
+                                   option("rewrite") ? &m_old : nullptr);
+    auto const* fast = option("cycle") ? &m_fast : nullptr;
+    slow.reads(m_source, fast, option("extra_constant") ? nullptr : &m_x);
+    base::add_callback(&two_callbacks::compute_fast, m_fast, m_old).reads(m_slow, m_x);
   }
 
   static input_parameter_controller parameters() {
@@ -156,9 +144,7 @@ public:
     nm::required<std::string>(para, "x");
     nm::optional<bool>(para, "attribute", true);
     nm::optional<bool>(para, "extra_constant", true);
-    nm::optional<bool>(para, "orphan", false);
     nm::optional<bool>(para, "cycle", false);
-    nm::optional<bool>(para, "loose", false);
     nm::optional<bool>(para, "rewrite", false);
     return para;
   }
@@ -176,7 +162,7 @@ public:
   int slow_calls{0}, fast_calls{0};
 
 private:
-  value_type &m_slow, &m_slow_extra, &m_fast, &m_plain;
+  value_type &m_slow, &m_slow_extra, &m_fast;
   nm::history_property<value_type> &m_old;
   value_type const &m_factor;
   nm::input_property<value_type, nm::property_traits> const &m_source, &m_x;
@@ -195,8 +181,7 @@ public:
   template <typename... Args>
   explicit grouped(Args &&...args)
       : base(std::forward<Args>(args)...),
-        m_first(base::template add_output<value_type>(
-            "first", base::template get_parameter<bool>("taken") ? &grouped::compute : nullptr)),
+        m_first(base::template add_output<value_type>("first")),
         m_second({&base::template add_output<value_type>("second")}),
         m_source(base::template add_input<value_type>(base::template get_parameter<std::string>("source"), "value",
                                                       nm::EdgeKind::Global)) {
@@ -204,6 +189,8 @@ public:
       m_third = &base::template add_output<value_type>("third");
     if (base::template get_parameter<bool>("empty"))
       base::add_callback(&grouped::compute);
+    if (base::template get_parameter<bool>("taken"))
+      base::add_callback(&grouped::compute, m_first).reads(m_source);
     auto group{base::add_callback(&grouped::compute, m_first, m_second, m_third)};
     if (base::template get_parameter<bool>("constant"))
       group.reads(&m_source, decltype(&m_source){});
@@ -232,25 +219,11 @@ public:
 
   int calls{0};
 
-  /// Whether an output of type U can be declared constant, alone or in a group.
-  template <typename U>
-  static constexpr bool declarable{requires(grouped &m, U const &u) { m.constant_output(u); }};
-  template <typename U>
-  static constexpr bool groupable{requires(grouped &m, U const &u) { m.add_callback(&grouped::compute, u); }};
-  template <typename U>
-  static constexpr bool group_declarable{
-      requires(grouped &m, U const &u) { m.add_callback(&grouped::compute, u).constant(); }};
-
 private:
   value_type &m_first;
   std::vector<value_type *> m_second;
   value_type *m_third{nullptr};
   nm::input_property<value_type, nm::property_traits> const &m_source;
-};
-
-/// Neither arithmetic, nor a tensor, nor comparable with ==.
-struct opaque {
-  int bits;
 };
 
 counter<policy> &make(ctx_type &ctx, std::string const &name, param_type p = {}) {
@@ -387,7 +360,7 @@ TEST(ConstantProperties, UpdatePropertyComputesAConstantNotYetEvaluated) {
   EXPECT_EQ(b.calls, 1);
 }
 
-TEST(ConstantProperties, AllInputsAreReadByDefault) {
+TEST(ConstantProperties, ReadsAllInputsIncludesEveryInput) {
   ctx_type ctx;
   ctx.verify_constants(false);
   auto &x{add<nm::external_scalar_source<policy>>(ctx, "x")};
@@ -513,26 +486,13 @@ TEST(ConstantProperties, CallbacksAndTheOutputsTheyWriteAreOrdered) {
   EXPECT_LT(at("slow"), at("fast"));
   EXPECT_LT(at("slow"), at("slow_extra")); // after its writer
   EXPECT_LT(at("fast"), at("old"));
-  EXPECT_LT(at("slow"), at("plain")); // no writer declared: after every callback of the material
-  EXPECT_LT(at("fast"), at("plain"));
 }
 
-TEST(ConstantProperties, ACycleOfRunsAfterIsRejected) {
+TEST(ConstantProperties, ACycleOfOwnReadsIsRejected) {
   param_type p;
   p.insert<bool>("cycle", true);
   two_callbacks_setup s{p};
-  EXPECT_THAT_MESSAGE(s.ctx.finalize(), std::runtime_error, "runs_after");
-}
-
-TEST(ConstantProperties, AWriterNeedsACallback) {
-  param_type p;
-  p.insert<bool>("orphan", true);
-  EXPECT_THROW(two_callbacks_setup{p}, std::logic_error);
-}
-
-TEST(ConstantProperties, AHistoryOutputCannotBeConstant) {
-  static_assert(!grouped<policy>::declarable<nm::history_property<T>>);
-  static_assert(!grouped<policy>::group_declarable<nm::history_property<T>>);
+  EXPECT_THAT_MESSAGE(s.ctx.finalize(), std::runtime_error, "callback order");
 }
 
 namespace {
@@ -563,6 +523,20 @@ TEST(ConstantProperties, ACallbackFillsAGroupOfOutputs) {
   EXPECT_EQ(ctx.get<T>("g", "third"), 3.0);
 }
 
+TEST(ConstantProperties, AnUndeclaredGroupStillRunsAfterItsInput) {
+  ctx_type ctx;
+  param_type p;
+  p.insert<std::string>("source", "a");
+  p.insert<bool>("constant", false);
+  auto& g = make_grouped(ctx, p);
+  make(ctx, "a"); // create the producer after the consumer
+  ctx.finalize();
+  ctx.update();
+  ctx.update();
+  EXPECT_EQ(g.calls, 2);
+  EXPECT_EQ(ctx.get<T>("g", "second"), 2.0);
+}
+
 TEST(ConstantProperties, ANullOutputIsLeftOutOfTheGroup) {
   ctx_type ctx;
   make(ctx, "a");
@@ -591,18 +565,6 @@ TEST(ConstantProperties, AGroupNeedsAnOutput) {
   p.insert<std::string>("source", "a");
   p.insert<bool>("empty", true);
   EXPECT_THROW(make_grouped(ctx, p), std::logic_error);
-}
-
-// debug builds compare a rerun constant with the stored value: a type that cannot be compared is a compile error
-TEST(ConstantProperties, OnlyComparableTypesCanBeConstant) {
-  using g = grouped<policy>;
-  static_assert(g::declarable<T> && g::declarable<tmech::tensor<T, 3, 2>> && g::declarable<tmech::tensor<T, 3, 4>>);
-  static_assert(g::declarable<std::string>);
-  static_assert(!g::declarable<opaque>);
-  static_assert(g::group_declarable<T *> && g::group_declarable<std::vector<tmech::tensor<T, 3, 4> *>>);
-  static_assert(!g::group_declarable<opaque> && !g::group_declarable<opaque *>);
-  static_assert(!g::group_declarable<std::vector<opaque *>>);
-  static_assert(g::groupable<opaque> && g::groupable<std::vector<opaque *>>); // a group that is not constant
 }
 
 TEST(ConstantProperties, VerificationToleranceIsRelative) {
@@ -639,12 +601,6 @@ TEST(ConstantProperties, IndependentPropertiesRunInCreationOrder) {
   for (auto const *prop : ctx.property_execution_order())
     owners.push_back(prop->traits().id.owner);
   EXPECT_EQ(owners, names);
-}
-
-TEST(ConstantProperties, OnlyCallbacksCanBeOrdered) {
-  param_type p;
-  p.insert<bool>("loose", true);
-  EXPECT_THROW(two_callbacks_setup{p}, std::logic_error);
 }
 
 TEST(ConstantProperties, AnOutputHasOneWriter) {
@@ -725,7 +681,6 @@ public:
         m_thermal_stress(base::template add_output<value_type>("thermal_stress")),
         m_plain(base::template add_output<value_type>("plain")) {
     auto const option{[this](char const *key) { return base::template get_parameter<bool>(key); }};
-    base::constant_output(m_plain, {}); // set here, written by no callback
     base::add_callback(&bar::compute_stress, m_stress, m_energy).reads(m_strain, m_stiffness, &m_thermal);
     base::add_callback(&bar::compute_stiffness, m_stiffness).reads(option("self") ? &m_stiffness : nullptr);
     auto thermal{base::add_callback(&bar::compute_thermal, m_thermal)};
