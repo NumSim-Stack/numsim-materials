@@ -82,18 +82,16 @@ std::unique_ptr<ctx_type> build(std::string const &kernel, std::vector<phase_spe
   p.clear();
   add<nm::isotropic_moduli<policy>>(ctx, "moduli", {{"tangent_source", matrix + "_C"}});
   auto shape = [&](std::string const &name, std::string const &shape, T aspect_ratio, std::vector<T> const &direction) {
-    p.clear();
-    p.insert<std::string>("name", name);
-    p.insert<std::string>("nu_source", "moduli");
-    p.insert<std::string>("nu_property", "poisson_ratio");
-    p.insert<T>("aspect_ratio", aspect_ratio);
-    p.insert<std::vector<T>>("direction", direction);
+    auto parameters = shape_of(shape, aspect_ratio, direction).parameters;
+    parameters.insert<std::string>("name", name);
+    parameters.insert<std::string>("nu_source", "moduli");
+    parameters.insert<std::string>("nu_property", "poisson_ratio");
     if (shape == "sphere")
-      ctx.create<nm::eshelby_sphere<policy>>(p);
+      ctx.create<nm::eshelby_sphere<policy>>(parameters);
     else if (shape == "cylinder")
-      ctx.create<nm::eshelby_cylinder<policy>>(p);
+      ctx.create<nm::eshelby_cylinder<policy>>(parameters);
     else
-      ctx.create<nm::eshelby_spheroid<policy>>(p);
+      ctx.create<nm::eshelby_spheroid<policy>>(parameters);
   };
   auto phase = [&](std::string const &name, std::string const &material, T fraction, std::string const &eshelby) {
     constant(ctx, name + "_c", fraction);
@@ -162,7 +160,6 @@ TEST(Phase, APhaseWithoutAShapeIsRejectedByTheMeanField) {
   p.clear();
   add<nm::phase<policy>>(ctx, "m", {{"tangent_source", "matrix_C"}, {"fraction_source", "cm"}});
   p.insert<std::string>("name", "mf");
-  p.insert<std::string>("matrix", "m");
   p.insert<std::vector<std::string>>("phases", {"m", "s"});
   p.insert<nm::object_spec<param_type>>("kernel", kernel_of("mori_tanaka"));
   ctx.create<nm::mean_field_composite_global<policy>>(p);

@@ -70,6 +70,28 @@ TEST(ParameterDiagnostics, JsonIndexListsValidateEachElement) {
   EXPECT_THROW(readers.read(typeid(indices), json::object(), "indices"), std::runtime_error);
 }
 
+TEST(ParameterDiagnostics, CppRejectsAMisspeltOptionalParameterBeforeApplyingDefaults) {
+  ctx_type ctx;
+  param_type parameters;
+  parameters.insert<std::string>("name", "solver");
+  parameters.insert<int>("max_itr", 2);
+
+  try {
+    ctx.create<nm::local_newton<policy>>(parameters);
+    FAIL() << "the misspelling was accepted";
+  } catch (std::invalid_argument const& error) {
+    EXPECT_NE(std::string(error.what()).find("material 'solver': unknown parameter 'max_itr'"), std::string::npos);
+  }
+
+  param_type valid;
+  valid.insert<std::string>("name", "solver");
+  EXPECT_NO_THROW(ctx.create<nm::local_newton<policy>>(valid));
+}
+
+TEST(ParameterDiagnostics, NonStrictJsonStillWarnsAndBuildsWithAnUnknownKey) {
+  EXPECT_TRUE(error_from(json{{"type", "local_newton"}, {"name", "solver"}, {"max_itr", 2}}).empty());
+}
+
 // --- A wrong parameter type names the parameter and the material (#65) ---
 
 TEST(ParameterDiagnostics, AWrongParameterTypeNamesTheParameterAndMaterial) {

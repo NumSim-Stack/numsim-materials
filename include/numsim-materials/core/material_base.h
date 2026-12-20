@@ -312,6 +312,7 @@ private:
   static parameter_handler checked(parameter_handler parameter) {
     static auto const check_para{Derived::parameters()};
     try {
+      check_material_parameter_keys(check_para, parameter);
       check_parameters(check_para, parameter);
     } catch (std::invalid_argument const& e) {
       if (parameter.contains("name") && parameter.data("name").type() == typeid(std::string))
