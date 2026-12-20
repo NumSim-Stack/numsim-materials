@@ -256,7 +256,7 @@ adaptor used by `solvers/unknown_layout.h`.
 
 - C++23 with `std::expected`: GCC ≥ 14 or Clang ≥ 19
 - [numsim-core](https://github.com/NumSim-Stack/numsim-core) — sibling checkout, installed, or fetched at the pinned version.
-  C++ material parameter validation needs the `parameter_handler::for_each_key` API from the pinned revision.
+  C++ material parameter validation needs numsim-core 1.8 or later for `parameter_handler::for_each_key`.
   When using an older sibling or installation, update it or configure a fresh build against the pin.
   The default C++ handler rejects undeclared keys. Ordinary JSON input still warns about unknown keys,
   and material reports reject them.

@@ -2,7 +2,7 @@
 
 include(CMakeFindDependencyMacro)
 
-find_dependency(numsim-core 1.7 CONFIG)
+find_dependency(numsim-core 1.8 CONFIG)
 
 foreach(_dep @NUMSIM_MATERIALS_EXPORTED_DEPS@)
   find_dependency(${_dep})
