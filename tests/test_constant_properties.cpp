@@ -128,12 +128,12 @@ public:
                                                       nm::EdgeKind::Global)),
         m_x(base::template add_input<value_type>(base::template get_parameter<std::string>("x"), "state", nm::EdgeKind::Global)) {
     auto const option = [this](char const* key) { return base::template get_parameter<bool>(key); };
-    auto slow = base::add_callback(&two_callbacks::compute_slow, m_slow,
-                                   option("attribute") ? &m_slow_extra : nullptr,
-                                   option("rewrite") ? &m_old : nullptr);
+    auto slow = base::add_callback(&two_callbacks::compute_slow, m_slow, option("attribute") ? &m_slow_extra : nullptr);
     auto const* fast = option("cycle") ? &m_fast : nullptr;
     slow.reads(m_source, fast, option("extra_constant") ? nullptr : &m_x);
     base::add_callback(&two_callbacks::compute_fast, m_fast, m_old).reads(m_slow, m_x);
+    if (option("rewrite"))
+      base::add_callback(&two_callbacks::compute_slow, m_old);
   }
 
   static input_parameter_controller parameters() {
@@ -458,14 +458,13 @@ TEST(ConstantProperties, CallbacksOfOneMaterialAreSkippedOneByOne) {
 TEST(ConstantProperties, AnOutputWithoutAWriterKeepsTheMaterialsCallbacksRunning) {
   param_type p;
   p.insert<bool>("attribute", false);
-  p.insert<bool>("extra_constant", false);
   two_callbacks_setup s{p};
   s.ctx.finalize();
   s.run(3);
   EXPECT_EQ(s.m->slow_calls, 3); // "slow_extra" may be written by any callback
 }
 
-TEST(ConstantProperties, AVaryingWrittenOutputKeepsItsWriterRunning) {
+TEST(ConstantProperties, AGroupReadingAVaryingInputRunsEveryUpdate) {
   param_type p;
   p.insert<bool>("extra_constant", false);
   two_callbacks_setup s{p};
@@ -677,8 +676,7 @@ public:
         m_stress(base::template add_output<value_type>("stress")), m_energy(base::template add_output<value_type>("energy")),
         m_stiffness(base::template add_output<value_type>("stiffness")),
         m_thermal(base::template add_output<value_type>("thermal_strain")),
-        m_thermal_stress(base::template add_output<value_type>("thermal_stress")),
-        m_plain(base::template add_output<value_type>("plain")) {
+        m_thermal_stress(base::template add_output<value_type>("thermal_stress")) {
     auto const option{[this](char const *key) { return base::template get_parameter<bool>(key); }};
     base::add_callback(&bar::compute_stress, m_stress, m_energy).reads(m_strain, m_stiffness, &m_thermal);
     base::add_callback(&bar::compute_stiffness, m_stiffness).reads(option("self") ? &m_stiffness : nullptr);
@@ -690,7 +688,7 @@ public:
     if (option("foreign"))
       thermal_stress.reads(m_E);
     else if (option("unbound"))
-      thermal_stress.reads(m_plain);
+      thermal_stress.reads(base::template add_output<value_type>("plain"));
     else
       thermal_stress.reads(m_stiffness, m_thermal);
   }
@@ -730,7 +728,7 @@ public:
 private:
   value_type const &m_E, &m_alpha;
   nm::input_property<value_type, nm::property_traits> const &m_strain, &m_temperature;
-  value_type &m_stress, &m_energy, &m_stiffness, &m_thermal, &m_thermal_stress, &m_plain;
+  value_type &m_stress, &m_energy, &m_stiffness, &m_thermal, &m_thermal_stress;
 };
 
 /// "temperature" (constant 70 or the varying "heat"), "strain" (varying) and "bar".
