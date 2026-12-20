@@ -1,6 +1,7 @@
 #include "numsim-materials/core/register_type.h"
 #include <gtest/gtest.h>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <string>
@@ -50,7 +51,10 @@ using numsim::materials::test::add;
 // may bind wherever it likes. It does NOT re-fire for the Jacobian blocks,
 // since this one callback produces residual and Jacobian together.
 
-enum class system_mode { linear, nonlinear, singular, decoupled };
+enum class system_mode {
+  linear, nonlinear, singular, decoupled, nearly_dependent, nearly_dependent_at_root,
+  invalid_jacobian
+};
 
 class scalar_system_2 final : public material_base<scalar_system_2, policy> {
 public:
@@ -98,10 +102,8 @@ public:
         m_ry = x + y * y - m_b;   m_jyx = 1;      m_jyy = 2 * y;
         break;
       case system_mode::singular:
-        // Two identical Jacobian rows AND inconsistent right-hand sides
-        // (a != b), so the residual can never vanish. A rank-deficient but
-        // *consistent* system is not a failure case — the solver would
-        // legitimately land on a point of the solution manifold.
+        // Identical Jacobian rows. With a = b = 0 the cold start is a root,
+        // but the Jacobian still cannot yield a unique linearization.
         m_rx = x + y - m_a;   m_jxx = 1;  m_jxy = 1;
         m_ry = x + y - m_b;   m_jyx = 1;  m_jyy = 1;
         break;
@@ -110,6 +112,21 @@ public:
         // and the factorization stays the true Jacobian.
         m_rx = 2 * x - m_a;       m_jxx = 2;  m_jxy = 0;
         m_ry = x + 3 * y - m_b;   m_jyx = 1;  m_jyy = 3;
+        break;
+      case system_mode::nearly_dependent:
+      case system_mode::nearly_dependent_at_root: {
+        const bool at_root = m_mode == system_mode::nearly_dependent_at_root;
+        const T dx = x - (at_root ? T{0} : T{1});
+        const T dy = y - (at_root ? T{0} : T{2});
+        m_jxx = m_a;  m_jxy = m_a;
+        m_jyx = m_a;  m_jyy = m_a * (T{1} + m_b);
+        m_rx = m_a * (dx + dy);
+        m_ry = m_rx + m_a * m_b * dy;
+        break;
+      }
+      case system_mode::invalid_jacobian:
+        m_rx = x;  m_jxx = m_a;  m_jxy = 0;
+        m_ry = y;  m_jyx = 0;    m_jyy = 1;
         break;
     }
   }
@@ -179,6 +196,86 @@ TEST(VectorNewton, NonlinearSystemConvergesToAnalyticRoot) {
   ASSERT_TRUE(f.solver->converged());
   EXPECT_NEAR(f.ctx.get<T>("solver", "x"), 1.0, 1e-9);
   EXPECT_NEAR(f.ctx.get<T>("solver", "y"), 2.0, 1e-9);
+}
+
+TEST(VectorNewtonConditioning, RejectsNearSingularityAcrossUniformScales) {
+  constexpr T cutoff = 1e-6;
+  for (const T scale : {T{0x1p-20}, T{1}, T{0x1p20}}) {
+    SCOPED_TRACE(scale);
+    scalar_fixture f(system_mode::nearly_dependent, scale, T{0x1p-26});
+    f.solver->solve();
+    ASSERT_TRUE(f.solver->converged());
+    EXPECT_NEAR(f.ctx.get<T>("solver", "x"), 1.0, 1e-12);
+    EXPECT_NEAR(f.ctx.get<T>("solver", "y"), 2.0, 1e-12);
+
+    f.solver->set_parameter<T>("min_reciprocal_condition", cutoff);
+    f.solver->solve();
+    EXPECT_FALSE(f.solver->converged());
+    EXPECT_TRUE(f.solver->ill_conditioned());
+    EXPECT_EQ(f.ctx.get<T>("solver", "x"), 0.0);
+    const Eigen::VectorXd rhs = Eigen::VectorXd::Ones(2);
+    EXPECT_THROW((void)f.solver->solve_with_factorization(rhs), std::runtime_error);
+
+    f.solver->reset();
+    EXPECT_FALSE(f.solver->ill_conditioned());
+    f.solver->set_parameter<T>("min_reciprocal_condition", T{1e-9});
+    f.solver->solve();
+    EXPECT_TRUE(f.solver->converged());
+    EXPECT_FALSE(f.solver->ill_conditioned());
+  }
+}
+
+TEST(VectorNewtonConditioning, ChecksConditionAtAZeroResidual) {
+  scalar_fixture f(system_mode::nearly_dependent_at_root, T{1}, T{0x1p-26},
+                   /*max_iter=*/0);
+  f.solver->solve();
+  ASSERT_TRUE(f.solver->converged());
+
+  f.solver->set_parameter<T>("min_reciprocal_condition", T{1e-6});
+  f.solver->solve();
+  EXPECT_FALSE(f.solver->converged());
+  EXPECT_TRUE(f.solver->ill_conditioned());
+}
+
+TEST(VectorNewtonConditioning, RejectsSingularJacobianAtAZeroResidual) {
+  scalar_fixture f(system_mode::singular, 0.0, 0.0);
+  f.solver->solve();
+  EXPECT_FALSE(f.solver->converged());
+  const Eigen::VectorXd rhs = Eigen::VectorXd::Ones(2);
+  EXPECT_THROW((void)f.solver->solve_with_factorization(rhs), std::runtime_error);
+}
+
+TEST(VectorNewtonConditioning, RejectsNonfiniteResidualOrJacobian) {
+  const T nan = std::numeric_limits<T>::quiet_NaN();
+  scalar_fixture nonfinite_residual(system_mode::linear, 0.0, nan);
+  nonfinite_residual.solver->solve();
+  EXPECT_FALSE(nonfinite_residual.solver->converged());
+
+  scalar_fixture nonfinite_jacobian(system_mode::invalid_jacobian, nan, 0.0);
+  nonfinite_jacobian.solver->solve();
+  EXPECT_FALSE(nonfinite_jacobian.solver->converged());
+}
+
+TEST(VectorNewtonConditioning, ValidatesThresholdOnConstructionAndSolve) {
+  for (const T invalid : {T{-1}, T{2}, std::numeric_limits<T>::infinity(),
+                         std::numeric_limits<T>::quiet_NaN()}) {
+    ctx_type ctx;
+    param_type p;
+    p.insert<std::string>("name", "solver");
+    p.insert<std::string>("function", "sys");
+    p.insert<std::vector<unknown_spec>>(
+        "unknowns", {{"x", unknown_kind::scalar}});
+    p.insert<T>("min_reciprocal_condition", invalid);
+    EXPECT_THROW(ctx.create<solver_type>(p), std::runtime_error);
+  }
+
+  scalar_fixture f(system_mode::linear, 5.0, 10.0);
+  f.solver->solve();
+  ASSERT_TRUE(f.solver->converged());
+  f.solver->set_parameter<T>("min_reciprocal_condition", T{-1});
+  EXPECT_THROW(f.solver->solve(), std::runtime_error);
+  EXPECT_FALSE(f.solver->converged());
+  EXPECT_FALSE(f.solver->ill_conditioned());
 }
 
 /// One solver instance, two different problems: each must land where a fresh
@@ -648,6 +745,7 @@ public:
         m_dRg(base::add_output<tensor2>("d_residual_g_d_strain")),
         m_dRB(base::add_output<tensor4>("d_residual_B_d_strain")),
         m_a(base::get_parameter<T>("a")),
+        m_derivative_scale(base::get_parameter<T>("strain_derivative_scale")),
         m_solver(base::get_parameter<std::string>("solver_name")),
         m_g(base::add_input<T>(m_solver, "g", EdgeKind::Local)),
         m_B(base::add_input<tensor2>(m_solver, "B", EdgeKind::Local)) {
@@ -665,6 +763,7 @@ public:
     input_parameter_controller para{base::parameters()};
     para.insert<std::string>("solver_name").add<is_required>();
     para.insert<T>("a").add<set_default>(T{2});
+    para.insert<T>("strain_derivative_scale").add<set_default>(T{1});
     return para;
   }
 
@@ -684,7 +783,7 @@ public:
     m_jBg = tensor2{-m_P};
     m_jBB = tensor4{(tmech::otimesu(I, I) + tmech::otimesl(I, I)) * T{0.5}};
 
-    m_dRg = tensor2{-I};      // dR_g/deps = -I
+    m_dRg = tensor2{-m_derivative_scale * I};  // dR_g/deps = -I in the valid system
     m_dRB = tensor4{};        // dR_B/deps = 0
   }
 
@@ -693,6 +792,7 @@ private:
   T& m_jgg; tensor2& m_jgB; tensor2& m_jBg; tensor4& m_jBB;
   tensor2& m_dRg; tensor4& m_dRB;
   const T& m_a;
+  const T& m_derivative_scale;
   const std::string& m_solver;
   const input_property<T, property_traits>& m_g;
   const input_property<tensor2, property_traits>& m_B;
@@ -740,6 +840,12 @@ TEST(VectorNewtonTangent, MatchesTheAnalyticStrainDerivative) {
   // Guard against the reference being accidentally symmetric, which would make
   // the transpose check above vacuous.
   ASSERT_GT(std::abs(dB_ref(0, 0, 1, 1) - dB_ref(1, 1, 0, 0)), 1e-3);
+
+  sys.set_parameter<T>("strain_derivative_scale", std::numeric_limits<T>::infinity());
+  solver.solve();
+  EXPECT_FALSE(solver.converged());
+  EXPECT_TRUE(tmech::almost_equal(
+      ctx.get<tensor2>("solver", "d_g_d_strain"), dg_ref, 1e-12));
 }
 
 // ---------------------------------------------------------------------------
@@ -961,6 +1067,7 @@ TEST(VectorNewtonJson, ConfigMatchesHandWiredSetup) {
        "function": "sys",
        "tolerance": 1e-12,
        "max_iter": 50,
+       "min_reciprocal_condition": 0.1,
        "unknowns": [
          {"name": "x", "kind": "scalar"},
          {"name": "y", "kind": "scalar"}
