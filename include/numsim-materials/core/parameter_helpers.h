@@ -2,6 +2,7 @@
 #define NUMSIM_MATERIALS_PARAMETER_HELPERS_H
 
 #include <numsim-core/input_parameter_controller.h>
+#include <numsim-core/parameter_handler.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -56,6 +57,30 @@ inline bool whole_for_real(std::type_index stored, std::type_index declared) {
 /// Declare a required parameter `key` of type T.
 template <typename T, typename Controller> auto& required(Controller& para, std::string const& key) {
   return para.template insert<T>(key).template add<numsim_core::is_required>();
+}
+
+/// Reject supplied keys outside a material schema before defaults are applied.
+template <typename Controller, typename Handler>
+void check_material_parameter_keys(Controller const& schema, Handler const& handler) {
+  // Custom handlers can retain their existing contract without a key visitor.
+  if constexpr (requires { handler.for_each_key([](std::string const&) {}); }) {
+    std::vector<std::string> unknown;
+    handler.for_each_key([&](std::string const& key) {
+      if (std::ranges::none_of(schema, [&](auto const& parameter) { return parameter.first == key; }))
+        unknown.push_back(key);
+    });
+    if (!unknown.empty()) {
+      std::ranges::sort(unknown);
+      std::string message = unknown.size() == 1 ? "unknown parameter" : "unknown parameters";
+      for (auto const& key : unknown)
+        message += " '" + key + "'";
+      throw std::invalid_argument(message);
+    }
+  } else {
+    static_assert(!std::is_same_v<Handler, numsim_core::parameter_handler<>>,
+                  "The default parameter handler requires numsim-core with for_each_key. "
+                  "Use the pinned dependency or update the sibling/installed numsim-core.");
+  }
 }
 
 /// Run every check of `para`. One invalid_argument names every missing required parameter, every parameter stored

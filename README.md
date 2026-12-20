@@ -255,7 +255,11 @@ adaptor used by `solvers/unknown_layout.h`.
 ## Dependencies
 
 - C++23 with `std::expected`: GCC ≥ 14 or Clang ≥ 19
-- [numsim-core](https://github.com/NumSim-Stack/numsim-core) — sibling checkout, installed, or fetched at the pinned version
+- [numsim-core](https://github.com/NumSim-Stack/numsim-core) — sibling checkout, installed, or fetched at the pinned version.
+  C++ material parameter validation needs the `parameter_handler::for_each_key` API from the pinned revision.
+  When using an older sibling or installation, update it or configure a fresh build against the pin.
+  The default C++ handler rejects undeclared keys. Ordinary JSON input still warns about unknown keys,
+  and material reports reject them.
 - [tmech](https://github.com/petlenz/tmech) ≥ 1.2 — tensor library; sibling checkout, installed, or fetched
   (`-DFETCHCONTENT_SOURCE_DIR_TMECH=/path/to/tmech` for another local checkout)
 - [nlohmann/json](https://github.com/nlohmann/json) ≥ 3.11 — JSON configuration (installed or fetched)
