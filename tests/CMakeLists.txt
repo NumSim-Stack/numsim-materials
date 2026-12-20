@@ -379,3 +379,16 @@ target_link_libraries(plot_data PRIVATE numsim-materials::numsim-materials)
 
 add_executable(debug_apex debug_apex.cpp)
 target_link_libraries(debug_apex PRIVATE numsim-materials::numsim-materials)
+
+# A CalculiX binary built with CALCULIX_EXTERNAL_BEHAVIOURS_SUPPORT can run the
+# generated law through its real external-material loader as a CTest.
+set(NUMSIM_MATERIALS_CCX "" CACHE FILEPATH "Optional external-behaviour-enabled CalculiX executable")
+if(NUMSIM_MATERIALS_CCX)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_library(calculix_generated_neo_hooke SHARED calculix_generated_neo_hooke.cpp)
+  set_target_properties(calculix_generated_neo_hooke PROPERTIES OUTPUT_NAME FINITE)
+  target_link_libraries(calculix_generated_neo_hooke PRIVATE numsim-materials::numsim-materials Threads::Threads)
+  add_test(NAME calculix_generated_neo_hooke
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/calculix_generated_neo_hooke.py
+            ${NUMSIM_MATERIALS_CCX} $<TARGET_FILE:calculix_generated_neo_hooke>)
+endif()

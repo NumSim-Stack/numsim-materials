@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "numsim-materials/umat/errors.h"
+#include "numsim-materials/umat/finite_strain_conversion.h"
 #include "numsim-materials/umat/material_point_evaluator.h"
 #include "numsim-materials/umat/plane_stress_evaluator.h"
 
@@ -163,6 +164,7 @@ public:
                                    std::span<const double> props = {},
                                    element_case ec = element_case::solid3d) {
     auto& ts = thread_state_for(cmname, props);
+    check_finite_element(ts, ec);
     return ec == element_case::plane_stress ? ts.ps->nstatv()
                                             : ts.solid->nstatv();
   }
@@ -171,15 +173,39 @@ public:
       std::string_view cmname, std::span<const double> props = {},
       element_case ec = element_case::solid3d) {
     auto& ts = thread_state_for(cmname, props);
+    check_finite_element(ts, ec);
     return ec == element_case::plane_stress ? ts.ps->describe_statev()
                                             : ts.solid->describe_statev();
   }
 
   /// Evaluate one material point, dispatching on the element family.
   void evaluate(std::string_view cmname, std::span<const double> props,
-                const call& c) {
+                const call& c,
+                deformation_gradients<typename Traits::value_type> gradients = {}) {
     auto& ts = thread_state_for(cmname, props);
-    if (c.ec == element_case::plane_stress) {
+    check_finite_element(ts, c.ec);
+    // CalculiX uses elastic-only calls for its initial stiffness as well as
+    // perturbations. Stateless hyperelastic laws have no irreversible flow.
+    if (gradients.elastic_only && !ts.solid->finite_strain())
+      throw fatal_error("numsim CalculiX: an elastic iteration (ielas != 0) was requested; "
+                        "this material cannot suppress irreversible deformation");
+    if (ts.solid->finite_strain()) {
+      if (c.stress.size() != canonical_width || c.ddsdde.size() != canonical_width * canonical_width)
+        throw fatal_error("numsim UMAT: finite strain requires six stress and 36 tangent components");
+      if (!gradients.old_value || !gradients.new_value)
+        throw fatal_error("numsim UMAT: a finite-strain model needs both deformation gradients");
+      const auto F_old = read_deformation_gradient(gradients.old_value);
+      const auto F_new = read_deformation_gradient(gradients.new_value);
+      const auto J_old = tmech::det(F_old);
+      const auto J_new = tmech::det(F_new);
+      if (!std::isfinite(J_old) || !std::isfinite(J_new) || J_old <= 0 || J_new <= 0)
+        throw std::runtime_error("finite-strain deformation gradient needs a finite positive determinant");
+      ts.solid->check_nstatv(c.statev.size());
+      ts.solid->bind_props(props);
+      ts.solid->evaluate_deformation_gradient(c.statev.data(), F_old, F_new, c.time, c.dtime);
+      finite_host_response(F_new, J_new, ts.solid->stress(), ts.solid->tangent(), gradients.measure,
+                           c.stress.data(), c.ddsdde.data());
+    } else if (c.ec == element_case::plane_stress) {
       ts.ps->bind_props(props);
       ts.ps->evaluate(c);
     } else {
@@ -214,6 +240,11 @@ private:
     /// constants on a later call would no longer describe this material.
     std::vector<double> props;
   };
+
+  static void check_finite_element(const thread_state& ts, element_case ec) {
+    if (ts.solid->finite_strain() && ec != element_case::solid3d)
+      throw fatal_error("numsim UMAT: finite strain requires a three-dimensional solid element");
+  }
 
   static std::unordered_map<std::string, thread_state, transparent_string_hash,
                             std::equal_to<>>&
@@ -297,7 +328,12 @@ private:
       // and it lets one material serve solid and plane-stress elements in one
       // job.
       ts.solid = std::make_unique<evaluator_type>(*ts.ctx, m.cfg);
-      ts.ps = std::make_unique<ps_evaluator_type>(*ts.ctx, m.cfg, m.ps_opts);
+      if (ts.solid->finite_strain()) {
+        if (ts.solid->nstatv() != 0)
+          throw fatal_error("numsim UMAT: finite strain currently supports only stateless materials");
+      } else {
+        ts.ps = std::make_unique<ps_evaluator_type>(*ts.ctx, m.cfg, m.ps_opts);
+      }
 
       return cache.emplace(std::string(key), std::move(ts)).first->second;
     } catch (const fatal_error& e) {
@@ -408,6 +444,7 @@ struct dispatch_args {
   int nstatv{0};
   int nprops{0};
   bool check_initial_stress{false}; ///< Abaqus analysis increment. CalculiX checks BETA separately.
+  deformation_gradients<T> gradients{};
 };
 
 template <typename Traits>
@@ -433,6 +470,9 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
                         " is inconsistent with NDI/NSHR for material '" +
                         std::string(name) + "'");
 
+    if (!a.stress || !a.ddsdde || a.nstatv < 0 || (a.nstatv > 0 && !a.statev))
+      throw fatal_error("numsim UMAT: invalid stress, tangent or STATEV buffers");
+
     // Abaqus supplies the prescribed initial stress in STRESS at time zero.
     // These graphs recompute stress from strain and history, so fail before
     // evaluation would overwrite an initial stress the law never used.
@@ -442,8 +482,8 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
                         "(*INITIAL CONDITIONS, TYPE=STRESS)");
 
     typename umat_registry<Traits>::call c;
-    c.stran = {a.stran, n};
-    c.dstran = {a.dstran, n};
+    if (a.stran) c.stran = {a.stran, n};
+    if (a.dstran) c.dstran = {a.dstran, n};
     c.stress = {a.stress, n};
     c.ddsdde = {a.ddsdde, n * n};
     c.statev = {a.statev, static_cast<std::size_t>(a.nstatv)};
@@ -465,7 +505,7 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
                                       static_cast<std::size_t>(a.nprops))
             : std::span<const double>{};
 
-    umat_registry<Traits>::instance().evaluate(name, props, c);
+    umat_registry<Traits>::instance().evaluate(name, props, c, a.gradients);
   } catch (const fatal_error& e) {
     zero_outputs(a.stress, a.ddsdde, static_cast<std::size_t>(a.ntens));
     report_fatal(namebuf, e.what());
@@ -546,6 +586,9 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
 /// graph for this material name — constants cannot vary per increment, and a
 /// changed NPROPS for the same name is reported as a setup fault.
 ///
+/// DFGRD0 and DFGRD1 drive registered stateless finite-strain models in 3D
+/// solid elements. They are unused by small-strain models.
+///
 /// Accepted and IGNORED — the full list, because an omission here reads as a
 /// capability that is not there:
 ///
@@ -560,13 +603,6 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
 ///                  zero heat generation and degrades the coupled Jacobian; it
 ///                  is safe in every other procedure.
 ///   PREDEF, DPRED  Field variables.
-///   DFGRD0/DFGRD1  Safe for this small-strain formulation. Under NLGEOM=YES
-///                  Abaqus documents the stress measure as Cauchy and STRAN as
-///                  an approximation to logarithmic strain, already rotated by
-///                  DROT — which this layer handles. The residual caveat is
-///                  that DDSDDE should then be d(dCauchy)/d(d log-strain); a
-///                  small-strain tangent costs convergence rate, not converged
-///                  accuracy.
 ///   COORDS         Position-dependent properties.
 ///   CELENT         Mesh-regularised softening/damage needs it.
 ///   NOEL, NPT,     Identify the point; only needed for diagnostics or
@@ -595,8 +631,8 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
       const int* NDI, const int* NSHR, const int* NTENS, const int* NSTATV,    \
       const double* PROPS, const int* NPROPS,                                   \
       const double* /*COORDS*/, const double* DROT, double* PNEWDT,            \
-      const double* /*CELENT*/, const double* /*DFGRD0*/,                      \
-      const double* /*DFGRD1*/, const int* /*NOEL*/, const int* /*NPT*/,       \
+      const double* /*CELENT*/, const double* DFGRD0,                      \
+      const double* DFGRD1, const int* /*NOEL*/, const int* /*NPT*/,       \
       const int* /*LAYER*/, const int* /*KSPT*/, const int* /*JSTEP*/,         \
       const int* KINC, NUMSIM_MATERIALS_FORTRAN_STRLEN CMNAME_LEN) {            \
     ::numsim::materials::umat::dispatch_args<double> a;                        \
@@ -606,6 +642,7 @@ void umat_dispatch(const dispatch_args<typename Traits::value_type>& a) noexcept
     a.drot = DROT;      a.dtime = *DTIME;   a.pnewdt = PNEWDT;                 \
     a.cmname = CMNAME;                                                         \
     a.cmname_len = static_cast<std::size_t>(CMNAME_LEN);                       \
+    a.gradients = {DFGRD0, DFGRD1};                                        \
     a.props = PROPS;    a.nprops = *NPROPS;                                    \
     a.ndi = *NDI;  a.nshr = *NSHR;  a.ntens = *NTENS;  a.nstatv = *NSTATV;     \
     a.check_initial_stress = KINC && *KINC > 0;                               \

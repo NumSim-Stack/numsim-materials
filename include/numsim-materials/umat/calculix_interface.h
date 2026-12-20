@@ -24,34 +24,34 @@
 ///                 so the callee indexes by iel/iint        (umat_main.f:40,233)
 ///   TIME          rebased onto the increment START         (umat_abaqus.f:187)
 ///
-/// One emitted symbol serves one registered model: the deck picks a `@LIB,FUNC`
+/// One emitted symbol serves one registered model: the deck picks a `@LIB_FUNC`
 /// per material, so one FUNC implies one constant set.
 ///
-/// SCOPE: geometrically linear. `emec` is Green-Lagrange and `stre` is PK2,
-/// consumed as small-strain quantities. Exact for a linear `C:E` law (that IS
-/// St-Venant-Kirchhoff); under NLGEOM an inelastic model would get a wrong
-/// CONVERGED stress, not merely a slow tangent.
+/// A registered stateless finite-strain model uses XOKL/XKL and returns
+/// PK2 and d(PK2)/d(Green-Lagrange strain). A strain-driven model uses
+/// EMEC/EMEC0 as small strain; that usage is exact only under small
+/// deformations or for a St-Venant–Kirchhoff elastic model in NLGEOM.
 ///
 /// Errors belong to umat_dispatch: a setup fault zeroes outputs and terminates,
 /// anything else zeroes them and asks for a cutback with PNEWDT = 0.25 (a valid
 /// ccx pnewdt). REFUSED rather than ignored: `iorien != 0`, a nonzero `beta`,
-/// and `ielas != 0`. IGNORED: deformation gradients and temperature.
+/// and elastic-only calls to strain-driven materials. Temperature is ignored.
 ///
 /// ## Building and naming the .so
 ///
 /// ccx resolves the plugin itself, and both halves of the name are its choice,
 /// not ours. `external.c` prepends "lib" and appends ".so" to the LIB part of
-/// `*MATERIAL, NAME=@LIB,FUNC`, then `dlsym`s FUNC **verbatim** -- no Fortran
+/// `*MATERIAL, NAME=@LIB_FUNC`, then `dlsym`s FUNC **verbatim** -- no Fortran
 /// mangling, no trailing underscore. So for
 ///
-///     *MATERIAL, NAME=@numsimmat,my_model
+///     *MATERIAL, NAME=@NUMSIMMAT_MY_MODEL
 ///
-/// the shared object must be `libnumsimmat.so` on ccx's library path, and this
-/// macro must be instantiated with FUNC spelled exactly `my_model`:
+/// the shared object must be `libNUMSIMMAT.so` on ccx's library path, and this
+/// macro must be instantiated with FUNC spelled exactly `MY_MODEL`:
 ///
-///     NUMSIM_MATERIALS_DEFINE_CALCULIX_BEHAVIOUR(my_traits, my_model, "MYMODEL")
+///     NUMSIM_MATERIALS_DEFINE_CALCULIX_BEHAVIOUR(my_traits, MY_MODEL, "MYMODEL")
 ///
-/// That is why FUNC carries no underscore here while the Abaqus entry point in
+/// That is why FUNC carries no trailing underscore here while the Abaqus entry point in
 /// umat_interface.h is `umat_` -- that one is called from Fortran directly, this
 /// one through dlsym. Getting it backwards fails at run time with ccx's
 /// "unable to load function" and produces nothing at build time.
@@ -97,6 +97,8 @@ struct calculix_args {
   double* stiff{nullptr};  ///< 21 packed entries
   int iorien{0};
   double* pnewdt{nullptr};
+  const double* deformation_old{nullptr};
+  const double* deformation_new{nullptr};
 };
 
 inline void calculix_zero_outputs(double* stress, double* stiff) noexcept {
@@ -120,22 +122,6 @@ void calculix_dispatch(const calculix_args& a, const char* model_name) noexcept 
   // umat_main.f does not rotate around this hook, unlike umat_abaqus.f; the
   // material owes results in the material frame (umat_user.f:86-104). Ignoring
   // iorien would return the wrong frame with no symptom.
-  // ielas = 1 is an ELASTIC iteration: ccx is asking for a response with no
-  // irreversible deformation. arpack.c, arpackbu.c and arpackcs.c set it, i.e.
-  // every eigenvalue and buckling analysis. A material that ignores it returns
-  // a tangent with plastic flow folded in, and the extracted eigenvalues are
-  // quietly wrong. Nothing in this library can suppress irreversible effects on
-  // request, so refuse rather than answer the wrong question.
-  if (a.ielas != 0) {
-    calculix_zero_outputs(a.stress, a.stiff);
-    report_fatal(model_name,
-                 "numsim CalculiX: an elastic iteration (ielas != 0) was "
-                 "requested -- *BUCKLE and *FREQUENCY need a response with no "
-                 "irreversible deformation, which this material cannot "
-                 "produce. Use a linear elastic material for those steps.");
-    return;
-  }
-
   if (a.iorien != 0) {
     calculix_zero_outputs(a.stress, a.stiff);
     report_fatal(model_name,
@@ -235,6 +221,7 @@ void calculix_dispatch(const calculix_args& a, const char* model_name) noexcept 
   d.nshr = 3;
   d.ntens = static_cast<int>(calculix_ntens);
   d.nstatv = nstatv;
+  d.gradients = {a.deformation_old, a.deformation_new, finite_stress_measure::second_piola, a.ielas != 0};
 
   umat_dispatch<Traits>(d);
 
@@ -254,7 +241,7 @@ void calculix_dispatch(const calculix_args& a, const char* model_name) noexcept 
 }  // namespace numsim::materials::umat
 
 /// Emit a CalculiX-callable symbol @p FUNC bound to model @p MODELNAME. Place in
-/// exactly ONE translation unit of the library ccx loads for `@LIB,FUNC`.
+/// exactly ONE translation unit of the library ccx loads for `@LIB_FUNC`.
 ///
 /// Signature is the `calculixptr` prototype (call_external_umat_user.c): all
 /// arguments by pointer (ccxint == int, ccxreal == double), with the hidden
@@ -265,8 +252,8 @@ void calculix_dispatch(const calculix_args& a, const char* model_name) noexcept 
   extern "C" void FUNC(                                                         \
       const char* AMAT, const int* IEL, const int* IINT,                        \
       const int* KODE, const double* MPROPS, const double* EMEC,                \
-      const double* EMEC0, const double* BETA, const double* /*XOKL*/,          \
-      const double* /*VOJ*/, const double* /*XKL*/, const double* /*VJ*/,       \
+      const double* EMEC0, const double* BETA, const double* XOKL,         \
+      const double* /*VOJ*/, const double* XKL, const double* /*VJ*/,      \
       const int* /*ITHERMAL*/, const double* /*T1L*/, const double* DTIME,      \
       const double* TIME, const double* TTIME, const int* ICMD,                 \
       const int* IELAS, const int* MI, const int* NSTATV,                       \
@@ -282,6 +269,7 @@ void calculix_dispatch(const calculix_args& a, const char* model_name) noexcept 
     a.nstatv = *NSTATV;                                                         \
     a.statev_old = STATEV0; a.statev_new = STATEV1;                             \
     a.stress = STRESS;      a.stiff = STIFF;                                    \
+    a.deformation_old = XOKL;  a.deformation_new = XKL;                    \
     a.iorien = *IORIEN;     a.pnewdt = PNEWDT;                                  \
     ::numsim::materials::umat::calculix_dispatch<TRAITS>(a, MODELNAME);         \
   }
