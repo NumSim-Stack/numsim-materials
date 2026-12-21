@@ -17,6 +17,16 @@ class CsvTest(unittest.TestCase):
         np.testing.assert_array_equal(cols["step"], [0, 1])
         self.assertTrue(np.isnan(cols["x"][1]))
 
+    def test_energy_keeps_cyclic_order_and_failed_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "energy.csv"
+            p.write_text("step,F_11,strain_energy,converged\n0,1,0,1\n1,1.1,2,1\n2,1,0,1\n3,1.1,nan,0\n")
+            cols = data.read_csv(p)
+        np.testing.assert_array_equal(cols["F_11"], [1, 1.1, 1, 1.1])
+        np.testing.assert_array_equal(cols["strain_energy"][:3], [0, 2, 0])
+        self.assertTrue(np.isnan(cols["strain_energy"][-1]))
+        self.assertEqual(len(cols["strain_energy"]), len(cols["step"]))
+
     def test_invariants(self):
         cols = {"stress_" + c: np.zeros(1) for c in data.COMPONENTS}
         cols["stress_11"] = np.array([3.0])

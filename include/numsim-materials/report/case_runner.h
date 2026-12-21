@@ -140,7 +140,7 @@ bool run_small_strain(nlohmann::json const &doc, load_case<typename Traits::valu
   material_point_driver<Traits> driver{model.context(), detail::point_for<Traits>(doc, c)};
   property_columns<Traits> const columns{model.context(), parse_columns(doc)};
   sink.begin(column_names(doc, columns));
-  auto const values = [&](auto const &) { return columns.values(); };
+  auto const values = [&](auto const &res) { return columns.values(res.converged); };
 
   auto const unloaded{c.path.unloaded()};
   auto const initial{driver.step(tensor2{}, tensor2{}, load_control<T>::strain(), unloaded.time, unloaded.dt)};
@@ -176,7 +176,7 @@ bool run_finite_strain(nlohmann::json const &doc, load_case<typename Traits::val
   property_columns<Traits> const columns{model.context(), parse_columns(doc)};
   sink.begin(column_names(doc, columns));
   auto const values = [&](auto const &res) {
-    auto out{columns.values()};
+    auto out{columns.values(res.converged)};
     for (auto const v : cauchy_and_J<T>(res.F, res.stress))
       out.push_back(v);
     return out;

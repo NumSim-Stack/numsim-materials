@@ -2,6 +2,8 @@
 #define NUMSIM_MATERIALS_REPORT_PROPERTY_COLUMNS_H
 
 #include <array>
+#include <cmath>
+#include <limits>
 #include <charconv>
 #include <cstddef>
 #include <functional>
@@ -44,11 +46,14 @@ public:
   [[nodiscard]] std::vector<std::string> const &names() const noexcept { return m_names; }
 
   /// Current values of the wired properties, one per column.
-  [[nodiscard]] std::vector<value_type> values() const {
+  [[nodiscard]] std::vector<value_type> values(bool converged = true) const {
     std::vector<value_type> v;
     v.reserve(m_read.size());
-    for (auto const &read : m_read)
-      v.push_back(read());
+    for (std::size_t i = 0; i < m_read.size(); ++i) {
+      auto const value = m_read[i]();
+      v.push_back(m_energy[i] && (!converged || !std::isfinite(value))
+                      ? std::numeric_limits<value_type>::quiet_NaN() : value);
+    }
     return v;
   }
 
@@ -70,7 +75,7 @@ private:
 
     if (auto const *s{property_value<value_type>(p)}) {
       require(name, idx.empty(), "a scalar takes no component");
-      push(name, [s] { return *s; });
+      push(name, [s] { return *s; }, prop == "strain_energy");
     } else if (auto const *flag{property_value<int>(p)}) { // predicates such as is_yielding
       require(name, idx.empty(), "a flag takes no component");
       push(name, [flag] { return static_cast<value_type>(*flag); });
@@ -116,11 +121,13 @@ private:
       throw std::invalid_argument("column '" + name + "': " + what);
   }
 
-  void push(std::string name, std::function<value_type()> read) {
+  void push(std::string name, std::function<value_type()> read, bool energy = false) {
     m_names.push_back(std::move(name));
     m_read.push_back(std::move(read));
+    m_energy.push_back(energy);
   }
 
+  std::vector<bool> m_energy;
   std::vector<std::string> m_names;
   std::vector<std::function<value_type()>> m_read;
 };

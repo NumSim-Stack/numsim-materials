@@ -39,6 +39,16 @@ nlohmann::json describe_graph(nlohmann::json const &doc, nlohmann::json* default
         row["description"] = param->description();
         entry["parameters"].push_back(row);
       }
+    // Inspect the instantiated graph, rather than assuming every plugin offers energy.
+    auto const* energy = property_value<typename Traits::value_type>(
+        model.context().find_property(d.name, "strain_energy"));
+    entry["outputs"] = {{"strain_energy", {{"supported", energy != nullptr}}}};
+    if (energy != nullptr) {
+      entry["outputs"]["strain_energy"].update({
+          {"property", d.name + "::strain_energy"},
+          {"role", "strain_energy_density"}, {"convention", "reference_volume"},
+          {"units", "material_parameter_stress_units"}});
+    }
     entry["properties"] = json::array();
     for (auto const &p : d.produced) {
       auto prop = json::object();
