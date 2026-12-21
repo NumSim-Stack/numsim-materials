@@ -985,9 +985,28 @@ TEST(ReportEnergy, ScalarRecordRemainsAlignedAcrossCyclesAndFailure) {
   auto g = r::describe_graph<policy>(doc);
   EXPECT_EQ(g[1]["outputs"]["strain_energy"]["convention"], "reference_volume");
   recording_sink failed;
-  ASSERT_FALSE(r::run_case<policy>(doc, r::parse_case<T>(limited_case(1, 0.004, 0), true), failed));
+  doc["model"]["materials"][1]["limit"] = 1.0;
+  doc["point"]["max_iter"] = 0;
+  auto failed_spec = limited_case(1, 0.004, 0);
+  failed_spec["control"] = "uniaxial_stress";
+  ASSERT_FALSE(r::run_case<policy>(doc, r::parse_case<T>(failed_spec, true), failed));
   ASSERT_EQ(failed.records.size(), 2u);
   EXPECT_TRUE(std::isnan(failed.records.back().columns[index]));
+}
+
+TEST(ReportEnergy, NonfiniteScalarNormalizesToNaNAndAliasesHonorFailure) {
+  auto doc = limited_report("f_limited");
+  doc["record"] = {{"arbitrary_alias", "m::strain_energy"}};
+  r::case_model<policy> model(doc);
+  r::property_columns<policy> columns(model.context(), r::parse_columns(doc));
+  auto* value = const_cast<T*>(nm::property_value<T>(model.context().find_property("m", "strain_energy")));
+  ASSERT_NE(value, nullptr);
+  *value = std::numeric_limits<T>::infinity();
+  auto index = std::find(columns.names().begin(), columns.names().end(), "arbitrary_alias") - columns.names().begin();
+  EXPECT_TRUE(std::isnan(columns.values()[index]));
+  *value = 3;
+  EXPECT_DOUBLE_EQ(columns.values()[index], 3);
+  EXPECT_TRUE(std::isnan(columns.values(false)[index]));
 }
 
 TEST(GraphDescription, ErrorsNameTheModel) {
