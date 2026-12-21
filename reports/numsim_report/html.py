@@ -159,7 +159,11 @@ def graph_section(run: RunOutput) -> str:
     rows = [[m["name"], m["type"],
              ", ".join(p["name"] + (" (history)" if p["history"] else "") for p in m["properties"] if not p["name"].startswith("_")),
              ", ".join(i["source"] + (" (local)" if i["kind"] == "local" else "") for i in m["inputs"])] for m in run.graph]
-    return "<h2>Graph</h2>" + table(["material", "type", "produces", "consumes"], rows)
+    for row, material in zip(rows, run.graph):
+        energy = material.get("outputs", {}).get("strain_energy", {})
+        row.append(("strain energy per reference volume (material stress units)"
+                    if energy.get("supported") else "strain energy unsupported"))
+    return "<h2>Graph</h2>" + table(["material", "type", "produces", "consumes", "energy"], rows)
 
 
 def revision(folder: pathlib.Path) -> str:

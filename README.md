@@ -303,3 +303,19 @@ include/numsim-materials/
 ├── io/                — json_parameter_converter, json_material_factory
 └── default_materials.h — factory registration + macros
 ```
+
+Generated finite-strain laws may advertise scalar `strain_energy` (energy per
+reference volume, in the law's stress units). Record it through the report's
+**top-level** `"record": {"energy": "law::strain_energy"}` mapping. It is sampled
+with stress on every initial/load/cyclic row; failed steps and nonfinite energy
+produce NaN rather than a stale accepted value. No stress integration is used.
+`graph.json` exposes `outputs.strain_energy.supported` per material; supported
+outputs also provide the property address, role, convention and unit convention.
+Older plugins remain usable without requesting this column and explicitly report
+unsupported energy. HTML graph tables include availability and the convention.
+
+The report reserves scalar property name `strain_energy` for this reference-volume
+convention. Material authors using that name must honor it; the graph metadata
+uses this reserved property-name contract, since runtime properties carry no
+physical-unit descriptors. Consumers of generated plugins
+should additionally verify the compiler manifest's role and convention fields.

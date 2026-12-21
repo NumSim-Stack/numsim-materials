@@ -742,9 +742,10 @@ public:
   template <typename... Args>
   explicit f_limited(Args &&...args)
       : base(std::forward<Args>(args)...), m_stress(base::template add_output<tensor2>("stress")),
-        m_tangent(base::template add_output<tensor4>("tangent")), m_rule(*this),
+        m_tangent(base::template add_output<tensor4>("tangent")),
+        m_energy(base::template add_output<value_type>("strain_energy")), m_rule(*this),
         m_F(base::template add_input_history<tensor2>(nm::connection_source{"F", "deformation_gradient"}, nm::EdgeKind::Global)) {
-    base::add_callback(&f_limited::compute, m_stress, m_tangent).reads(m_F);
+    base::add_callback(&f_limited::compute, m_stress, m_tangent, m_energy).reads(m_F);
   }
 
   static input_parameter_controller parameters() {
@@ -758,11 +759,13 @@ public:
     m_rule.check(tmech::norm(tensor2{m_F.new_value() - m_F.old_value()}), tmech::norm(tensor2{m_F.new_value() - I}));
     m_tangent = 2 * nm::sym_identity<value_type, 3>() + tmech::otimes(I, I);
     m_stress = tmech::dcontract(m_tangent, tensor2{m_F.new_value() - I});
+    m_energy = 0.5 * tmech::dcontract(m_stress, tensor2{m_F.new_value() - I});
   }
 
 private:
   tensor2 &m_stress;
   tensor4 &m_tangent;
+  value_type &m_energy;
   failure_rule<value_type> m_rule;
   nm::input_history<tensor2, nm::property_traits> const &m_F;
 };
@@ -968,6 +971,44 @@ TEST(CsvSink, WritesNanAndInfinity) {
   EXPECT_EQ(csv.str(), "step,time,load,iterations,converged,tangent_error,a,b,c,d\n0,0,0,0,0,nan,inf,-inf,nan,nan\n");
 }
 
+TEST(ReportEnergy, ScalarRecordRemainsAlignedAcrossCyclesAndFailure) {
+  auto doc = limited_report("f_limited");
+  doc["record"] = {{"energy", "m::strain_energy"}};
+  auto spec = limited_case(2, 0.004, 0);
+  spec["path"] = {0, 1, 0, 1};
+  recording_sink sink;
+  ASSERT_TRUE(r::run_case<policy>(doc, r::parse_case<T>(spec, true), sink));
+  ASSERT_EQ(sink.records.size(), 7u);
+  auto index = std::find(sink.names.begin(), sink.names.end(), "energy") - sink.names.begin();
+  EXPECT_DOUBLE_EQ(sink.records[2].columns[index], sink.records[6].columns[index]);
+  EXPECT_DOUBLE_EQ(sink.records[4].columns[index], 0);
+  auto g = r::describe_graph<policy>(doc);
+  EXPECT_EQ(g[1]["outputs"]["strain_energy"]["convention"], "reference_volume");
+  recording_sink failed;
+  doc["model"]["materials"][1]["limit"] = 1.0;
+  doc["point"]["max_iter"] = 0;
+  auto failed_spec = limited_case(1, 0.004, 0);
+  failed_spec["control"] = "uniaxial_stress";
+  ASSERT_FALSE(r::run_case<policy>(doc, r::parse_case<T>(failed_spec, true), failed));
+  ASSERT_EQ(failed.records.size(), 2u);
+  EXPECT_TRUE(std::isnan(failed.records.back().columns[index]));
+}
+
+TEST(ReportEnergy, NonfiniteScalarNormalizesToNaNAndAliasesHonorFailure) {
+  auto doc = limited_report("f_limited");
+  doc["record"] = {{"arbitrary_alias", "m::strain_energy"}};
+  r::case_model<policy> model(doc);
+  r::property_columns<policy> columns(model.context(), r::parse_columns(doc));
+  auto* value = const_cast<T*>(nm::property_value<T>(model.context().find_property("m", "strain_energy")));
+  ASSERT_NE(value, nullptr);
+  *value = std::numeric_limits<T>::infinity();
+  auto index = std::find(columns.names().begin(), columns.names().end(), "arbitrary_alias") - columns.names().begin();
+  EXPECT_TRUE(std::isnan(columns.values()[index]));
+  *value = 3;
+  EXPECT_DOUBLE_EQ(columns.values()[index], 3);
+  EXPECT_TRUE(std::isnan(columns.values(false)[index]));
+}
+
 TEST(GraphDescription, ErrorsNameTheModel) {
   auto doc = elastic_report();
   doc.erase("model");
@@ -979,6 +1020,7 @@ TEST(GraphDescription, ListsMaterialsParametersAndWiring) {
   auto const g = r::describe_graph<policy>(doc);
   ASSERT_EQ(g.size(), 2u);
   EXPECT_EQ(g[1]["name"], "elastic");
+  EXPECT_EQ(g[1]["outputs"]["strain_energy"]["supported"], false);
   EXPECT_EQ(g[1]["inputs"][0]["source"], "strain::strain");
   bool has_K{false};
   for (auto const &p : g[1]["parameters"])

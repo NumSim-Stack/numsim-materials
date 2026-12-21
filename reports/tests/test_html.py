@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 
 from numsim_report import html as h
 from numsim_report.expressions import CheckResult, Expressions
@@ -52,3 +53,12 @@ class SectionTest(unittest.TestCase):
 
     def test_figures_are_embedded(self):
         self.assertTrue(h.data_uri(b"\x89PNG").startswith("data:image/png;base64,"))
+
+
+class EnergyGraphTest(unittest.TestCase):
+    def test_energy_support_and_convention_are_visible(self):
+        material = {"name": "law", "type": "generated", "properties": [], "inputs": [],
+                    "outputs": {"strain_energy": {"supported": True}}}
+        self.assertIn("energy per reference volume", h.graph_section(SimpleNamespace(graph=[material])))
+        material["outputs"]["strain_energy"]["supported"] = False
+        self.assertIn("strain energy unsupported", h.graph_section(SimpleNamespace(graph=[material])))
