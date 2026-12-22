@@ -114,7 +114,11 @@ public:
     return para;
   }
 
+  /// Local residual evaluations for the most recent trial, including the convergence check.
+  [[nodiscard]] int return_map_iterations() const noexcept { return m_return_map_iterations; }
+
   void compute() {
+    m_return_map_iterations = 0;
     const auto& C_e = m_C_e;
     const auto kappa_n = m_kappa.old_value();
 
@@ -148,6 +152,7 @@ public:
               -G_eff - m_dH.get()};
     };
     const auto sol = m_solver.get().solve(eval);
+    m_return_map_iterations = sol.iterations;
     if (!sol.converged)
       throw cutback_error(
           "j2_plasticity: return-mapping Newton failed to converge");
@@ -207,6 +212,7 @@ private:
   const input_property<value_type, property_traits>& m_dH;
 
   const tensor4 m_C_e;
+  int m_return_map_iterations{0};
 };
 
 }  // namespace numsim::materials

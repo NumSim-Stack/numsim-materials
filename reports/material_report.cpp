@@ -23,6 +23,7 @@
 #include "numsim-materials/report/report_json.h"
 #include "numsim-materials/report/report_plugins.h"
 #include "numsim-materials/report/report_spec.h"
+#include "history_report.h"
 
 namespace {
 
@@ -138,8 +139,10 @@ bool run(nlohmann::json const &doc, std::filesystem::path const &out) {
 } // namespace
 
 int main(int argc, char **argv) {
+  if (argc == 3 && std::string_view{argv[1]} == "--history")
+    return history_report::execute(argv[2]);
   if (argc != 3) {
-    std::cerr << "usage: material_report <report.json> <output directory>\n";
+    std::cerr << "usage: material_report <report.json> <output directory>\n       material_report --history <request.json>\n";
     return 2;
   }
   try {

@@ -100,6 +100,15 @@ if(NUMSIM_MATERIALS_BUILD_TESTS AND NOT NUMSIM_MATERIALS_REPORT_TESTS STREQUAL "
                          ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
   endif()
 
+  if(Python3_FOUND)
+    numsim_materials_add_plugin(report_plugin_history HEADER history_fixture/materials.h
+        MATERIALS history_relaxation=history_fixture::relaxation history_retry=history_fixture::retry
+                  history_diagnostics=history_fixture::diagnostics)
+    add_test(NAME report_history COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/history_cli.py
+             $<TARGET_FILE:material_report> $<TARGET_FILE:report_plugin_history>)
+    set_tests_properties(report_history PROPERTIES LABELS report TIMEOUT 120)
+  endif()
+
   # neo_hooke loaded from a plugin: its report equals the built-in one's, and make_report.py renders it. A plugin
   # that offers a built-in name is refused.
   numsim_materials_add_plugin(report_plugin_neo_hooke HEADER plugin_neo_hooke_copy.h

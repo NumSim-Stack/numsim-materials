@@ -21,6 +21,7 @@ struct json_creation_options {
   bool reject_unknown_keys{false};
   /// Report the sorted names of applied defaults for each created material.
   std::function<void(std::string const&, std::vector<std::string> const&)> defaults;
+  bool log_defaults{true};
 };
 
 namespace detail {
@@ -130,6 +131,7 @@ material_interface<Traits>& create_from_json(
   try { // reader failures and the material's own checks name the entry too
     auto readers = make_default_json_registry<JsonType>();
     readers.reject_unknown_keys = options.reject_unknown_keys;
+    readers.log_defaults = options.log_defaults;
     add_object_readers<Traits>(readers); // "kernel", "shapes": objects with their own schema
     json_to_parameters(json, schema, params, readers);
     if (options.defaults) {

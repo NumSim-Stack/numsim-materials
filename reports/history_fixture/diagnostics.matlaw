@@ -1,0 +1,8 @@
+matlaw 2
+name Diagnostics
+input scalar strain
+state scalar q = 0
+rate(q) = strain - q
+output scalar stress = strain - q
+output scalar yield_function = strain - q - 1
+output scalar dissipation = (strain - q) * (strain - q)

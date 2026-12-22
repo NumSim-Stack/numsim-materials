@@ -27,6 +27,7 @@ Abaqus or CalculiX.
 | | |
 |---|---|
 | [docs/plugins.md](docs/plugins.md) | Material plugins: build a material into a shared library, load it into a running program |
+| [docs/history_report.md](docs/history_report.md) | Run custom loading histories, inspect state and restart a material point |
 | [docs/plasticity.md](docs/plasticity.md) | Using the plasticity materials: parameters, wiring, worked decks |
 | [docs/plasticity-theory.md](docs/plasticity-theory.md) | J2 and Drucker-Prager from kinematics to the consistent tangent |
 | [docs/mean_field.md](docs/mean_field.md) | Composites: phase nodes, tangent homogenisation, strain localisation, the self-consistent and nonlinear fixed points |
