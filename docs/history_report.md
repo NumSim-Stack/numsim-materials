@@ -1,0 +1,120 @@
+# Material-point histories
+
+Build with `NUMSIM_MATERIALS_BUILD_REPORTS=ON` and run
+`build/reports/material_report --history request.json > result.json`.
+This mode writes one JSON document to stdout. The existing two-path report
+command still writes its CSV and JSON files. It logs applied defaults once per
+material to stderr and lists them in `resolved.json`. History runs include the
+same `defaulted_parameters` map in their JSON result, including after a
+numerical failure. The built-in `property_console_logger` is incompatible with
+history mode. Plugins used here must also leave stdout for the result.
+
+## Small-strain J₂ example
+
+Save the following as `request.json`. This point undergoes prescribed shear,
+unloading and reversal.
+
+```json
+{
+  "schema_version": 1,
+  "control": "strain",
+  "units": {"time": "s", "strain": "1", "stress": "MPa"},
+  "model": {"materials": [
+    {"type": "external_strain_source", "name": "strain"},
+    {"type": "local_newton", "name": "solver"},
+    {"type": "linear_isotropic_hardening", "name": "hardening", "source": "j2", "K": 500},
+    {"type": "j2_plasticity", "name": "j2", "strain_source": "strain",
+     "solver_source": "solver", "hardening_source": "hardening",
+     "K": 5000, "G": 2000, "sigma_0": 10}
+  ]},
+  "point": {"strain_source": "strain", "stress_source": "j2"},
+  "steps": [
+    {"time": 1, "value": [0, 0, 0, 0.008, 0, 0]},
+    {"time": 2, "value": [0, 0, 0, 0.006, 0, 0]},
+    {"time": 3, "value": [0, 0, 0, -0.008, 0, 0]}
+  ],
+  "max_cutbacks": 2
+}
+```
+
+With `control` set to `stress`, supply six target stresses instead. Both
+controls use the existing material-point driver and its optional point
+settings such as `max_iter` and `tolerance`. Components follow 11, 22, 33,
+12, 13, 23. Strain shears are tensor components. Tangent columns differentiate
+stress with respect to these same components. The caller must supply
+consistent units for time, loads and material parameters. The report echoes
+the labels without conversion. Strain is dimensionless (`"1"`).
+
+## Generated scalar laws
+
+Compile the generated point header into a [trusted plugin](plugins.md).
+The [test fixtures](../tests/plugins/history_fixture/README.md) show how to generate
+the headers. With tests enabled, build the `report_plugin_history` target
+and place this request beside the plugin, adjusting its filename for the platform.
+Plugin paths resolve relative to the request. Loading a plugin executes native
+code. Only run requests and binaries from trusted sources.
+
+```json
+{
+  "schema_version": 1,
+  "control": "scalar_strain",
+  "units": {"time": "s", "strain": "1", "stress": "Pa"},
+  "plugins": ["libreport_plugin_history.so"],
+  "model": {"materials": [
+    {"type": "external_scalar_source", "name": "strain"},
+    {"type": "external_scalar_source", "name": "time"},
+    {"type": "history_relaxation", "name": "law"}
+  ]},
+  "point": {"strain_source": "strain", "time_source": "time",
+            "stress_source": "law", "state": {"q": "law::q"}},
+  "initial_history": {"law::q": 0.1},
+  "steps": [{"time": 0.5, "value": [0.5]}, {"time": 1.5, "value": [1.25]}],
+  "outputs": ["state", "tangent"]
+}
+```
+
+Supply one strain per time. Map each state label to a scalar history property.
+The stress property defaults to `stress`. Set `point.tangent` to false for
+a law without a generated derivative. Set `point.iterations` to a qualified
+scalar output name when the law publishes its iteration count. Likewise,
+`point.yield` and `point.dissipation` map to scalar diagnostic outputs.
+Omitting tangent from `outputs` skips derivative registration.
+
+## Results and restart
+
+Start at time zero with zero load and the graph's initial state. Optional
+`initial_history` overrides named internal history properties. Supply finite
+scalars or six-component symmetric tensors. Each time must be strictly
+greater than the preceding time. On a numerical failure, `max_cutbacks`
+(default 0, maximum 12) allows successive bisections of the entire requested
+interval with linear interpolation of the prescribed quantity. Stress control
+uses Newton iterations from the last accepted strain. For changes in loading
+direction near yield, enable cutbacks if the full step fails.
+
+The result includes `schema_version`, `status`, `units`, `steps` and
+`checkpoint` for a valid run. Each accepted substep records its endpoint
+`time`, original `requested_time`, bisection level `cutbacks`, `strain`,
+`stress`, `converged` and `iterations` (outer Newton corrections for J₂).
+The optional `outputs` list selects diagnostics. All are selected by default,
+and unavailable diagnostics are null.
+
+- `state` contains named history components. J₂ includes equivalent plastic
+  strain, plastic strain and hardening stress.
+- `tangent` is the algorithmic stress derivative for this substep.
+- `yield` is von Mises stress minus the current yield strength for J₂.
+- `return_map_iterations` counts local Newton iterations, zero for elastic J₂ steps.
+- `dissipation` is unavailable for the example laws.
+
+Exit 0 means `success`. Exit 1 means `failed` and gives `failed_time` and
+`error`. A separate `failed_attempt` records the last attempted substep time,
+cutback level, convergence flag and available iterations and trial response.
+The failed interval contributes no rows or state changes. Exit 2
+means `invalid` with an `error` message. The entire load path is validated
+before evaluation.
+
+To continue, copy the returned `checkpoint` unchanged into a new request
+using the same model, point, plugins, control and units. Omit `initial_history`
+and supply only later steps. The checkpoint holds the accepted time, load,
+graph identity and named history including driver inputs. Checkpoint tensors
+preserve all nine stored entries, with 21, 31, 32 appended to the six above. Keep the same
+plugin binaries for replay. Output selection and cutback policy can change.

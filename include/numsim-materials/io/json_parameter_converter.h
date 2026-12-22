@@ -384,7 +384,8 @@ void json_to_parameters(
 
   // Read + insert + validate in one call
   json_parameter_visitor<JsonType, KeyType> visitor(json, registry);
-  schema.accept(visitor, params);
+  // Presentation belongs to the caller. The material factory reports defaults via its callback.
+  schema.accept(visitor, params, nullptr);
 }
 
 /// Convenience overload that uses the default reader registry.
