@@ -114,7 +114,7 @@ public:
     return para;
   }
 
-  /// Local residual evaluations for the most recent trial, including the convergence check.
+  /// Local Newton iterations reported by the solver for the most recent trial.
   [[nodiscard]] int return_map_iterations() const noexcept { return m_return_map_iterations; }
 
   void compute() {

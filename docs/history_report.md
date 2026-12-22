@@ -98,7 +98,7 @@ and unavailable diagnostics are null.
   strain, plastic strain and hardening stress.
 - `tangent` is the algorithmic stress derivative for this substep.
 - `yield` is von Mises stress minus the current yield strength for J₂.
-- `return_map_iterations` counts local solver evaluations, zero for elastic J₂ steps.
+- `return_map_iterations` counts local Newton iterations, zero for elastic J₂ steps.
 - `dissipation` is unavailable for the example laws.
 
 Exit 0 means `success`. Exit 1 means `failed` and gives `failed_time` and
