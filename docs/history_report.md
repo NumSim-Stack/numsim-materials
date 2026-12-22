@@ -48,7 +48,7 @@ the labels without conversion. Strain is dimensionless (`"1"`).
 ## Generated scalar laws
 
 Compile the generated point header into a [trusted plugin](plugins.md).
-The [test fixtures](../reports/history_fixture/README.md) show how to generate
+The [test fixtures](../tests/plugins/history_fixture/README.md) show how to generate
 the headers. With tests enabled, build the `report_plugin_history` target
 and place this request beside the plugin, adjusting its filename for the platform.
 Plugin paths resolve relative to the request. Loading a plugin executes native

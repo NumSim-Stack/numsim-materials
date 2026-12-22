@@ -5,7 +5,7 @@ The headers and manifests in `relaxation/` and `retry/` come from
 `303f46bd0ba9bd8b03f7e3695063b628a78e1193`, using its `tests/matlaw` fixtures. The report tests build these
 outputs as material plugins, so they can run without Codegen.
 
-To regenerate, run this from `reports/history_fixture` with paths to the
+To regenerate, run this from `tests/plugins/history_fixture` with paths to the
 Codegen checkout and its built executable.
 
 ```sh

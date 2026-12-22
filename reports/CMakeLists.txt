@@ -101,7 +101,7 @@ if(NUMSIM_MATERIALS_BUILD_TESTS AND NOT NUMSIM_MATERIALS_REPORT_TESTS STREQUAL "
   endif()
 
   if(Python3_FOUND)
-    numsim_materials_add_plugin(report_plugin_history HEADER history_fixture/materials.h
+    numsim_materials_add_plugin(report_plugin_history HEADER "${PROJECT_SOURCE_DIR}/tests/plugins/history_fixture/materials.h"
         MATERIALS history_relaxation=history_fixture::relaxation history_retry=history_fixture::retry
                   history_diagnostics=history_fixture::diagnostics)
     add_test(NAME report_history COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/history_cli.py
