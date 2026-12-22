@@ -1,4 +1,5 @@
 """End-to-end history checks. Run with the report executable and history plugin."""
+import csv
 import json
 import math
 from pathlib import Path
@@ -104,6 +105,9 @@ def check_j2(run):
     stalled["point"]["max_iter"] = 0
     prefix = run(dict(stalled, steps=stalled["steps"][:1]))
     failed = run(stalled, 1)
+    defaults = {"strain": [], "solver": ["max_iter", "tolerance"],
+                "hardening": [], "j2": ["strain_property"]}
+    assert prefix["defaulted_parameters"] == failed["defaulted_parameters"] == defaults, (prefix, failed)
     assert failed["steps"] == prefix["steps"] and failed["failed_time"] == 2, failed
     assert failed["checkpoint"] == prefix["checkpoint"], failed
     # First half (4) converges elastically. The second crosses yield and
@@ -231,6 +235,42 @@ def check_invalid(run, valid):
     run('{"schema_version":', 2)
     run(json.dumps(valid).replace('"time": 1', '"time": 1e999', 1), 2)
 
+    materials = valid["model"]["materials"]
+    incomplete = dict(materials[-1])
+    del incomplete["K"]
+    invalid = run(dict(valid, model={"materials": materials[:-1] + [incomplete]}), 2)
+    assert "missing" in invalid["error"] and "'K'" in invalid["error"] and "j2" in invalid["error"], invalid
+
+    logger = {"type": "property_console_logger", "name": "log", "input": {"j2": ["equivalent_plastic_strain"]}}
+    invalid = run(dict(valid, model={"materials": materials + [logger]}), 2)
+    assert "property_console_logger" in invalid["error"] and "stdout" in invalid["error"], invalid
+
+
+def check_legacy(tool, out):
+    source = Path(__file__).with_name("cli") / "elastic.json"
+    process = subprocess.run([tool, str(source), str(out)], capture_output=True, text=True)
+    assert process.returncode == 0 and not process.stdout, process
+    assert process.stderr.splitlines() == [
+        'info material.defaulted_parameters defaults={"elastic":["strain_property"]}'
+    ], process.stderr
+    resolved = json.loads((out / "resolved.json").read_text(encoding="utf-8"))
+    assert resolved["defaulted_parameters"] == {"strain": [], "elastic": ["strain_property"]}, resolved
+
+    with (out / "u.csv").open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        components = ["11", "22", "33", "12", "13", "23"]
+        assert reader.fieldnames == ["step", "time", "load", "iterations", "converged", "tangent_error"] + [
+            f"{name}_{component}" for name in ("strain", "stress") for component in components
+        ], reader.fieldnames
+        rows = list(reader)
+    assert [row["step"] for row in rows] == ["0", "1", "2"], rows
+    assert all(row["converged"] == "1" for row in rows), rows
+    close(float(rows[-1]["strain_11"]), 0.001)
+    with (out / "u_iterations.csv").open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert reader.fieldnames == ["step", "iteration", "residual"], reader.fieldnames
+        assert list(reader)
+
 
 def main(tool, plugin):
     with tempfile.TemporaryDirectory(prefix="history-cli-") as directory:
@@ -240,6 +280,7 @@ def main(tool, plugin):
             source.write_text(document if isinstance(document, str) else json.dumps(document), encoding="utf-8")
             process = subprocess.run([tool, "--history", str(source)], capture_output=True, text=True)
             assert process.returncode == code, (document, process.returncode, process.stdout, process.stderr)
+            assert not process.stderr, process.stderr
             result = json.loads(process.stdout)
             assert result["schema_version"] == 1 and result["status"] == STATUSES[code], result
             return result
@@ -247,6 +288,7 @@ def main(tool, plugin):
         valid = check_j2(run)
         check_scalar(run, str(Path(plugin).resolve()))
         check_invalid(run, valid)
+        check_legacy(tool, Path(directory) / "legacy")
 
 
 if __name__ == "__main__":

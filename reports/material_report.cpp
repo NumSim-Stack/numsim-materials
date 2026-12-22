@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <numsim-core/log/logger.h>
 
 #include "numsim-materials/core/errors.h"
 #include "numsim-materials/report/case_runner.h"
@@ -119,6 +120,11 @@ bool run(nlohmann::json const &doc, std::filesystem::path const &out) {
   auto resolved = doc;
   resolved["defaulted_parameters"] = nlohmann::json::object();
   auto graph = r::describe_graph<policy>(doc, &resolved["defaulted_parameters"]);
+  numsim::log::logger log;
+  log.add_sink(log.text(std::cerr));
+  for (auto const &[material, names] : resolved.at("defaulted_parameters").items())
+    if (!names.empty())
+      log.emit(numsim::log::level::info, "material.defaulted_parameters", {{"defaults", {{material, names}}}});
   std::filesystem::create_directories(out);
   for (auto const &[name, content] : {std::pair{"resolved.json", resolved}, std::pair{"graph.json", graph}}) {
     auto file{open_out(out / name)};

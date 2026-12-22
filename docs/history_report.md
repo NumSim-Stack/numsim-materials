@@ -3,7 +3,11 @@
 Build with `NUMSIM_MATERIALS_BUILD_REPORTS=ON` and run
 `build/reports/material_report --history request.json > result.json`.
 This mode writes one JSON document to stdout. The existing two-path report
-command still writes its CSV and JSON files.
+command still writes its CSV and JSON files. It logs applied defaults once per
+material to stderr and lists them in `resolved.json`. History runs include the
+same `defaulted_parameters` map in their JSON result, including after a
+numerical failure. The built-in `property_console_logger` is incompatible with
+history mode. Plugins used here must also leave stdout for the result.
 
 ## Small-strain J₂ example
 

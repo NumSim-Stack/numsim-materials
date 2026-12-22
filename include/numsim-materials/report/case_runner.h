@@ -22,11 +22,10 @@ namespace numsim::materials::report {
 template <typename Traits>
 class case_model {
 public:
-  explicit case_model(nlohmann::json const &doc, nlohmann::json* defaults = nullptr, bool log_defaults = true) {
+  explicit case_model(nlohmann::json const &doc, nlohmann::json* defaults = nullptr) {
     auto const model = detail::in_context("report", [&] { return detail::get<nlohmann::json>(doc, "model"); });
     json_creation_options options;
     options.reject_unknown_keys = true;
-    options.log_defaults = log_defaults;
     if (defaults)
       options.defaults = [defaults](std::string const& material, std::vector<std::string> const& names) {
         (*defaults)[material] = names;

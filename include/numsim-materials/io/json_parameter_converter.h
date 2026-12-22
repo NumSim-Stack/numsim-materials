@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <any>
 #include <cstdint>
-#include <cstdio>
 #include <functional>
 #include <iterator>
 #include <print>
@@ -72,7 +71,6 @@ public:
   using reader_fn = std::function<std::any(const JsonType&, const std::string&)>;
   using adapter = json_adapter<JsonType>;
   bool reject_unknown_keys{false};
-  bool log_defaults{true};
 
   /// Register a type with default JSON conversion (json.get<T>() → std::any).
   template<typename T>
@@ -386,7 +384,8 @@ void json_to_parameters(
 
   // Read + insert + validate in one call
   json_parameter_visitor<JsonType, KeyType> visitor(json, registry);
-  schema.accept(visitor, params, registry.log_defaults ? stdout : nullptr);
+  // Presentation belongs to the caller. The material factory reports defaults via its callback.
+  schema.accept(visitor, params, nullptr);
 }
 
 /// Convenience overload that uses the default reader registry.

@@ -11,6 +11,7 @@
 
 #include "history_native.h"
 #include "history_scalar.h"
+#include "numsim-materials/postprocessing/property_console_logger.h"
 #include "numsim-materials/report/case_runner.h"
 #include "numsim-materials/report/report_plugins.h"
 
@@ -261,9 +262,15 @@ inline int execute(std::filesystem::path const &path) {
       doc["plugins"] = report::load_plugins<policy>(doc);
     }
     request const req{doc};
-    report::case_model<policy> model(doc, nullptr, false);
+    auto defaults = json::object();
+    report::case_model<policy> model(doc, &defaults);
+    // A console postprocessor would interleave tables with the JSON result.
+    for (auto const *material : model.context().materials())
+      if (dynamic_cast<nm::property_console_logger<policy> const *>(material))
+        throw std::invalid_argument("property_console_logger writes to stdout; select history outputs instead");
     auto result = doc.at("control") == "scalar_strain" ? run<scalar_history>(doc, req, model.context())
                                                        : run<native_history>(doc, req, model.context());
+    result["defaulted_parameters"] = std::move(defaults);
     std::cout << result.dump() << '\n';
     return result.at("status") == "success" ? 0 : 1;
   } catch (std::exception const &e) {
