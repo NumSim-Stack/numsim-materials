@@ -286,6 +286,18 @@ def check_damage(run):
     difference = (tiny_at(load + h)["stress"][3] - tiny_at(load - h)["stress"][3]) / (2 * h)
     assert math.isclose(tiny["tangent"][3][3], difference, rel_tol=1e-7)
 
+    # The unweighted sum 1/kappa + beta overflows even though the tangent is finite.
+    tiny_parameters = {
+        "yield": {"kappa_critical": 5e-309},
+        "law": {"kappa_0": 5e-309, "beta": 1e308, "d_max": 0.95},
+        "elastic": {"K": 5000, "G": 2000},
+    }
+    tiny_model = [dict(m, **tiny_parameters.get(m["name"], {})) for m in model]
+    tiny = tiny_at(math.sqrt(3) * 5e-309)
+    retained = 0.5 * math.exp(-0.5)
+    assert math.isclose(tiny["state"]["damage"], 1 - retained)
+    assert math.isclose(tiny["tangent"][3][3], -4000 * retained)
+
     # A converged provisional half-step rolls back when the full target fails.
     stall_model = [dict(m, d_max=0.95) if m["name"] == "law" else m for m in model]
     start = shear(0.0027)
