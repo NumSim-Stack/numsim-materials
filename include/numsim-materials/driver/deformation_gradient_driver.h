@@ -155,6 +155,11 @@ private:
 
   void evaluate(tensor2 const &F, value_type time, value_type dt) {
     m_point.reset();
+    auto const J{tmech::det(F)};
+    if (!std::isfinite(J) || J <= 0) {
+      m_point.context().mark_failed();
+      throw cutback_error("deformation_gradient_driver: det F must be positive and finite");
+    }
     m_F.bind(tensor2{accepted_F()}, F);
     if (m_time)
       m_time->bind(time, time + dt);
