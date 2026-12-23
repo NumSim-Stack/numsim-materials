@@ -40,15 +40,18 @@ public:
     return para;
   }
 
+  /// Damage and its derivative at a supplied history value, including the threshold and cap.
+  [[nodiscard]] std::pair<value_type, value_type> response(value_type kappa) const noexcept {
+    if (kappa <= m_kappa_0)
+      return {0, 0};
+    auto const [d, dd]{static_cast<Derived const &>(*this).evaluate(kappa)};
+    return d < m_d_max ? std::pair{d, dd} : std::pair{m_d_max, value_type{0}};
+  }
+
   void compute() {
-    auto const kappa{m_kappa.get()};
-    if (kappa <= m_kappa_0) {
-      *m_damage = m_d_damage = value_type{0};
-    } else {
-      auto const [d, dd]{static_cast<Derived const &>(*this).evaluate(kappa)};
-      *m_damage = d < m_d_max ? d : m_d_max;
-      m_d_damage = d < m_d_max ? dd : value_type{0};
-    }
+    auto const [d, dd]{response(m_kappa.get())};
+    *m_damage = d;
+    m_d_damage = dd;
     if (base::want_partials())
       base::partial(*m_damage, m_kappa) = m_d_damage;
   }

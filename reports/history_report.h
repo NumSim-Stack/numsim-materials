@@ -274,6 +274,8 @@ json run(json const &doc, request const &req, nm::material_context<policy> &ctx)
   else if (doc.contains("initial_history"))
     history(point, &doc.at("initial_history"));
   check_finite(history(point));
+  if constexpr (requires { adapter.validate_history(); })
+    adapter.validate_history();
   json result{{"schema_version", 1}, {"status", "success"}, {"units", doc.at("units")}, {"steps", json::array()}};
   auto last = req.start;
   for (auto const &step : req.steps) {

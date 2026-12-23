@@ -55,8 +55,7 @@ in the listed stress unit. The other entries prescribe strain. Use the same
 ordered `stress_components` array when restarting a mixed history.
 
 The following request prescribes axial strain with all transverse and shear
-stresses held at zero. Native histories support `linear_elasticity` and
-`j2_plasticity`. The J₂ model above can also run under mixed control.
+stresses held at zero. The J₂ model above can also run under mixed control.
 
 ```json
 {
@@ -73,6 +72,60 @@ stresses held at zero. Native histories support `linear_elasticity` and
   "steps": [{"time": 1, "value": [0.002, 0, 0, 0, 0, 0]}]
 }
 ```
+
+## Small-strain isotropic damage
+
+The native damage history uses a local, rate-independent model. The von Mises
+equivalent strain is $\sqrt{(2/3)\,\mathrm{dev}(\varepsilon):\mathrm{dev}(\varepsilon)}$.
+The accepted threshold history $\kappa$ starts at $\kappa_0$ and advances
+to the maximum of its previous value and the current equivalent strain.
+Damage $d$ is zero through $\kappa_0$ and follows
+$\min(d_{\max}, 1 - (\kappa_0/\kappa) \exp[\beta(\kappa_0-\kappa)])$ above it.
+The stress is $(1-d)\sigma_{\mathrm{elastic}}$.
+
+```json
+{
+  "schema_version": 1,
+  "control": "strain",
+  "units": {"time": "s", "strain": "1", "stress": "MPa"},
+  "model": {"materials": [
+    {"type": "external_strain_source", "name": "strain"},
+    {"type": "von_mises_state_function", "name": "state", "strain_source": "strain"},
+    {"type": "strain_threshold_yield", "name": "yield", "state_source": "state", "kappa_critical": 0.002},
+    {"type": "exponential_damage_law", "name": "law", "yield_source": "yield",
+     "kappa_0": 0.002, "beta": 300, "d_max": 0.95},
+    {"type": "linear_elasticity", "name": "elastic", "strain_producer_name": "strain", "K": 5000, "G": 2000},
+    {"type": "isotropic_damage", "name": "damaged", "elastic_source": "elastic",
+     "damage_source": "law", "state_source": "state", "yield_source": "yield"}
+  ]},
+  "point": {"strain_source": "strain", "stress_source": "damaged",
+            "stress_property": "damaged_stress", "tangent_property": "damaged_tangent"},
+  "steps": [
+    {"time": 1, "value": [0, 0, 0, 0.001, 0, 0]},
+    {"time": 2, "value": [0, 0, 0, 0.004, 0, 0]},
+    {"time": 3, "value": [0, 0, 0, 0.002, 0, 0]}
+  ]
+}
+```
+
+Use positive elastic moduli and matching values for `kappa_critical` and
+`kappa_0`. Set `d_max` strictly between zero and one. An initial
+`yield::kappa` must be at least `kappa_0`. Accepted rows report dimensionless
+`state.damage`, `state.kappa` and `state.equivalent_strain`. The optional
+`dissipation` is the accepted increment $Y_{\mathrm{end}}\,\Delta d$, where
+$Y = \varepsilon:\sigma_{\mathrm{elastic}}/2$ is the undamaged elastic
+energy density. Rows also include `energy` for the stored energy density
+$(1-d)Y$ and `active` for whether damage increased in that increment.
+Energy and dissipation use the supplied stress unit.
+
+The graph accumulates the small-strain stress tangent at fixed prior history.
+Unloading uses the current degraded elastic stiffness. The stress derivative
+changes branch at damage initiation, reloading past the old maximum and the
+cap. Stress and mixed control can encounter multiple equilibria or loss of
+convergence in softening. Use strain control to trace a softening branch.
+This material-point model has no spatial regularization or intrinsic length.
+Structural use with strain softening requires separate mesh-sensitivity and
+localization assessment.
 
 ## Generated scalar laws
 
@@ -184,7 +237,7 @@ and unavailable diagnostics are null.
 - `tangent` is the algorithmic stress derivative for this substep.
 - `yield` is von Mises stress minus the current yield strength for J₂.
 - `return_map_iterations` counts local Newton iterations, zero for elastic J₂ steps.
-- `dissipation` is unavailable for the example laws.
+- `dissipation` gives the accepted increment for isotropic damage.
 
 Exit 0 means `success`. Exit 1 means `failed` and gives `failed_time` and
 `error`. A separate `failed_attempt` records the last attempted substep time,
