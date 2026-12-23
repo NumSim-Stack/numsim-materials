@@ -31,6 +31,44 @@ def shear(value):
     return [0, 0, 0, value, 0, 0]
 
 
+def check_elastic(run):
+    bulk, shear_modulus = 5000, 2000
+    young = 9 * bulk * shear_modulus / (3 * bulk + shear_modulus)
+    poisson = (3 * bulk - 2 * shear_modulus) / (2 * (3 * bulk + shear_modulus))
+    components = ["33", "22", "23", "12", "13"]
+    doc = history(
+        "mixed",
+        [{"type": "external_strain_source", "name": "strain"},
+         {"type": "linear_elasticity", "name": "elastic", "strain_producer_name": "strain",
+          "K": bulk, "G": shear_modulus}],
+        {"strain_source": "strain", "stress_source": "elastic"},
+        [(1, [0.002, 0, 0, 0, 0, 0]), (2, [-0.001, 0, 0, 0, 0, 0])],
+        stress_components=components,
+    )
+    result = run(doc)
+    assert len(result["steps"]) == 2, result
+    for row, step in zip(result["steps"], doc["steps"]):
+        axial = step["value"][0]
+        assert row["converged"] and row["iterations"] == 1, row
+        for actual, expected in zip(row["strain"], [axial, -poisson * axial, -poisson * axial, 0, 0, 0]):
+            close(actual, expected)
+        for actual, expected in zip(row["stress"], [young * axial, 0, 0, 0, 0, 0]):
+            close(actual, expected)
+        close(row["tangent"][0][0], bulk + 4 * shear_modulus / 3)
+        assert row["state"] is row["yield"] is row["return_map_iterations"] is None, row
+
+    prefix = run(dict(doc, steps=doc["steps"][:1]))
+    checkpoint = prefix["checkpoint"]
+    assert checkpoint["identity"]["stress_components"] == components, checkpoint
+    assert checkpoint["value"] == doc["steps"][0]["value"], checkpoint
+    resumed = dict(doc, steps=doc["steps"][1:], checkpoint=checkpoint)
+    replay = run(resumed)
+    assert replay["steps"] == result["steps"][1:] and replay["checkpoint"] == result["checkpoint"], replay
+    for changed in [components[::-1], ["22", "33"]]:
+        invalid = run(dict(resumed, stress_components=changed), 2)
+        assert "checkpoint conflicts" in invalid["error"], invalid
+
+
 def check_j2(run):
     bulk, shear_modulus, yield_stress, hardening = 5000, 2000, 10, 500
     model = [
@@ -56,28 +94,35 @@ def check_j2(run):
         stress = 2 * shear_modulus * (total - plastic)
         expected.append((total, stress, plastic, accumulated, increment > 0))
 
-    def document(control, targets):
+    def document(control, targets, **options):
         return history(
             control, model, {"strain_source": "strain", "stress_source": "j2"},
             [(time, shear(target)) for time, target in enumerate(targets, 1)],
-            outputs=outputs,
+            outputs=outputs, **options,
         )
 
-    for control, targets in [("strain", strain), ("stress", [row[1] for row in expected])]:
-        doc = document(control, targets)
+    stresses = [row[1] for row in expected]
+    for control, targets in [("strain", strain), ("stress", stresses), ("mixed", stresses)]:
+        mixed = control == "mixed"
+        normal_strain = 0.0001 if mixed else 0
+        normal_stress = 3 * bulk * normal_strain
+        doc = document(control, targets, **({"stress_components": ["12", "33"]} if mixed else {}))
+        if mixed:
+            for step in doc["steps"]:
+                step["value"][:3] = [normal_strain, normal_strain, normal_stress]
         result = run(doc)
         assert len(result["steps"]) == len(expected), result
         for time, (row, answer) in enumerate(zip(result["steps"], expected), 1):
             total, stress, plastic, accumulated, yielding = answer
             assert row["time"] == row["requested_time"] == time, row
             assert row["converged"] and row["cutbacks"] == 0, row
-            if control == "stress":
+            if control in ("stress", "mixed"):
                 assert row["iterations"] > 0, row
             else:
                 assert row["iterations"] == 0, row
-            for key, value in [("strain", total), ("stress", stress)]:
+            for key, value, normal in [("strain", total, normal_strain), ("stress", stress, normal_stress)]:
                 assert len(row[key]) == 6, row
-                for actual, target in zip(row[key], shear(value)):
+                for actual, target in zip(row[key], [normal, normal, normal, value, 0, 0]):
                     close(actual, target)
             state = row["state"]
             assert len(state["plastic_strain"]) == 6, state
@@ -112,15 +157,15 @@ def check_j2(run):
     assert failed["checkpoint"] == prefix["checkpoint"], failed
     # First half (4) converges elastically. The second crosses yield and
     # requires more than one correction. Roll back the provisional half too.
-    split = document("stress", [0, 8])
-    split["point"]["max_iter"] = 1
-    split["max_cutbacks"] = 1
-    prefix = run(dict(split, steps=split["steps"][:1]))
-    failed = run(split, 1)
-    assert failed["steps"] == prefix["steps"] and failed["checkpoint"] == prefix["checkpoint"]
-    attempt = failed["failed_attempt"]
-    assert attempt["time"] == 2 and attempt["cutbacks"] == 1 and not attempt["converged"]
-    assert attempt["iterations"] == 1
+    for split in [document("stress", [0, 8]), document("mixed", [0, 8], stress_components=["12"])]:
+        split["point"]["max_iter"] = 1
+        split["max_cutbacks"] = 1
+        prefix = run(dict(split, steps=split["steps"][:1]))
+        failed = run(split, 1)
+        assert failed["steps"] == prefix["steps"] and failed["checkpoint"] == prefix["checkpoint"]
+        attempt = failed["failed_attempt"]
+        assert attempt["time"] == 2 and attempt["cutbacks"] == 1 and not attempt["converged"]
+        assert attempt["iterations"] == 1
 
     # A converged return with zero multiplier still evaluated the residual.
     near = document("strain", [(yield_stress + 0.01) / (root3 * 2 * shear_modulus)])
@@ -221,6 +266,7 @@ def check_invalid(run, valid):
     for changes in [
         {"schema_version": 2},
         {"control": "mixed"},
+        {"stress_components": ["22"]},
         {"units": {"time": "s", "strain": "1"}},
         {"steps": [{"time": 0, "value": shear(0)}]},
         {"steps": [{"time": 1, "value": shear(0)}, {"time": 1, "value": shear(1)}]},
@@ -232,6 +278,9 @@ def check_invalid(run, valid):
     ]:
         invalid = run(dict(valid, **changes), 2)
         assert invalid["error"], invalid
+    for components in [[], ["22", "22"], ["21"], [22], "22", None, ["11", "22", "33", "12", "13", "23"]]:
+        invalid = run(dict(valid, control="mixed", stress_components=components), 2)
+        assert "stress_components" in invalid["error"], invalid
     run('{"schema_version":', 2)
     run(json.dumps(valid).replace('"time": 1', '"time": 1e999', 1), 2)
 
@@ -285,6 +334,7 @@ def main(tool, plugin):
             assert result["schema_version"] == 1 and result["status"] == STATUSES[code], result
             return result
 
+        check_elastic(run)
         valid = check_j2(run)
         check_scalar(run, str(Path(plugin).resolve()))
         check_invalid(run, valid)

@@ -37,13 +37,42 @@ unloading and reversal.
 }
 ```
 
-With `control` set to `stress`, supply six target stresses instead. Both
-controls use the existing material-point driver and its optional point
-settings such as `max_iter` and `tolerance`. Components follow 11, 22, 33,
+With `control` set to `stress`, supply six target stresses. Native histories
+use the material-point driver and its optional point settings such as
+`max_iter` and `tolerance`. Components follow 11, 22, 33,
 12, 13, 23. Strain shears are tensor components. Tangent columns differentiate
 stress with respect to these same components. The caller must supply
 consistent units for time, loads and material parameters. The report echoes
 the labels without conversion. Strain is dimensionless (`"1"`).
+
+## Mixed control
+
+Set `control` to `mixed` and supply a top-level `stress_components` array
+with one to five distinct names from `"11"`, `"22"`, `"33"`, `"12"`,
+`"13"` and `"23"`. Each step's `value` still has six entries in that
+component order. Entries named in `stress_components` prescribe stress
+in the listed stress unit. The other entries prescribe strain. Use the same
+ordered `stress_components` array when restarting a mixed history.
+
+The following request prescribes axial strain with all transverse and shear
+stresses held at zero. Native histories support `linear_elasticity` and
+`j2_plasticity`. The J₂ model above can also run under mixed control.
+
+```json
+{
+  "schema_version": 1,
+  "control": "mixed",
+  "stress_components": ["22", "33", "12", "13", "23"],
+  "units": {"time": "s", "strain": "1", "stress": "MPa"},
+  "model": {"materials": [
+    {"type": "external_strain_source", "name": "strain"},
+    {"type": "linear_elasticity", "name": "elastic", "strain_producer_name": "strain",
+     "K": 5000, "G": 2000}
+  ]},
+  "point": {"strain_source": "strain", "stress_source": "elastic"},
+  "steps": [{"time": 1, "value": [0.002, 0, 0, 0, 0, 0]}]
+}
+```
 
 ## Generated scalar laws
 
@@ -87,14 +116,14 @@ Start at time zero with zero load and the graph's initial state. Optional
 scalars or six-component symmetric tensors. Each time must be strictly
 greater than the preceding time. On a numerical failure, `max_cutbacks`
 (default 0, maximum 12) allows successive bisections of the entire requested
-interval with linear interpolation of the prescribed quantity. Stress control
-uses Newton iterations from the last accepted strain. For changes in loading
+interval with linear interpolation of each prescribed component. Stress and
+mixed control use Newton iterations from the last accepted strain. For changes in loading
 direction near yield, enable cutbacks if the full step fails.
 
 The result includes `schema_version`, `status`, `units`, `steps` and
 `checkpoint` for a valid run. Each accepted substep records its endpoint
 `time`, original `requested_time`, bisection level `cutbacks`, `strain`,
-`stress`, `converged` and `iterations` (outer Newton corrections for J₂).
+`stress`, `converged` and `iterations` (outer Newton corrections for native histories).
 The optional `outputs` list selects diagnostics. All are selected by default,
 and unavailable diagnostics are null.
 
