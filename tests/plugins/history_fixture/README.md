@@ -19,3 +19,8 @@ done
 Set `matlaw` to the path to `numsim_matlaw` and `codegen` to the checkout.
 If the generated namespaces change, update the aliases in `materials.h`
 using each `manifest.json`.
+
+The finite-strain fixture `neo_hooke.h` comes from Codegen revision
+`5fb0afd06b7238c3dafa87a84e40ac2a4f33c972`. Regenerate it with
+`"$matlaw" neo_hooke.matlaw --out "$output_dir"`, then copy
+`$output_dir/include/numsim_matlaw/matlaw_NeoHooke.h` to `neo_hooke.h`.

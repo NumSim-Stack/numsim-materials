@@ -1,6 +1,7 @@
 #pragma once
 
 #include "diagnostics/point.h"
+#include "neo_hooke.h"
 #include "relaxation/point.h"
 #include "retry/point.h"
 

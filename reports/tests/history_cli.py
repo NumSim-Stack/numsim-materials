@@ -68,6 +68,13 @@ def check_elastic(run):
         invalid = run(dict(resumed, stress_components=changed), 2)
         assert "checkpoint conflicts" in invalid["error"], invalid
 
+    materials = doc["model"]["materials"]
+    overflow = dict(doc, model={"materials": [materials[0], dict(materials[1], K=1e308)]},
+                    point=dict(doc["point"], max_iter=0))
+    failed = run(overflow, 1)
+    assert failed["failed_attempt"]["iterations"] == 0, failed
+    assert len(failed["failed_attempt"]["strain"]) == len(failed["failed_attempt"]["stress"]) == 6, failed
+
 
 def check_j2(run):
     bulk, shear_modulus, yield_stress, hardening = 5000, 2000, 10, 500
@@ -262,6 +269,134 @@ def check_scalar(run, plugin):
     assert from_failure["checkpoint"] == refined["checkpoint"]
 
 
+def check_finite_strain(run, plugin):
+    identity = [1, 1, 1, 0, 0, 0, 0, 0, 0]
+    mu, lam, gamma = 4, 7.5, 0.35
+    shear = [1, 1, 1, 0, 0, 0, gamma, 0, 0]
+
+    def document(control, targets, **options):
+        return history(
+            control,
+            [{"type": "external_deformation_gradient_source", "name": "F"},
+             {"type": "matlaw_NeoHooke", "name": "law", "deformation_gradient_source": "F",
+              "p_mu": mu, "p_lambda": lam}],
+            {"deformation_gradient_source": "F", "stress_source": "law"},
+            list(enumerate(targets, 1)),
+            plugins=[plugin], **options,
+        )
+
+    stretch = 1.2
+    prescribed = document("deformation", [identity, shear, [stretch, *identity[1:]]])
+    baseline = run(prescribed)
+    reference, row, dilated = baseline["steps"]
+    assert reference["stress"] == [0] * 9 and reference["energy"] == 0, reference
+    assert row["strain"] == shear and row["iterations"] == 0, row
+    assert row["state"] is row["yield"] is row["dissipation"] is row["return_map_iterations"] is None
+    close(row["energy"], mu * gamma**2 / 2)
+    for key, normal in [("stress", 0), ("second_piola", -mu * gamma**2), ("cauchy", mu * gamma**2)]:
+        assert len(row[key]) == 9, row
+        expected = [0, normal, 0, mu * gamma, 0, 0, mu * gamma, 0, 0]
+        for actual, component in zip(row[key], expected):
+            close(actual, component)
+
+    # Uniaxial stretch changes volume. The Piola pullback and the Cauchy
+    # push-forward have different stretch factors in the axial and lateral slots.
+    log_j = math.log(stretch)
+    axial = mu * (stretch - 1 / stretch) + lam * log_j / stretch
+    lateral = lam * log_j
+    for key, primary, transverse in [
+        ("stress", axial, lateral),
+        ("second_piola", axial / stretch, lateral),
+        ("cauchy", axial, lateral / stretch),
+    ]:
+        for actual, component in zip(dilated[key], [primary, transverse, transverse, 0, 0, 0, 0, 0, 0]):
+            close(actual, component)
+    close(dilated["energy"], mu * (stretch**2 - 1) / 2 - mu * log_j + lam * log_j**2 / 2)
+
+    # Perturb F12 and F21 independently, as well as the other seven components.
+    h = 1e-6
+    perturbed = []
+    for j in range(9):
+        for delta in [h, -h]:
+            F = shear.copy()
+            F[j] += delta
+            perturbed.append(F)
+    samples = run(document("deformation", perturbed, outputs=[]))["steps"]
+    assert all("tangent" not in sample for sample in samples)
+    assert len(row["tangent"]) == 9 and all(len(line) == 9 for line in row["tangent"]), row
+    for j, (plus, minus) in enumerate(zip(samples[::2], samples[1::2])):
+        for i in range(9):
+            close(row["tangent"][i][j], (plus["stress"][i] - minus["stress"][i]) / (2 * h))
+
+    # P21 control recovers the lower shear, with F12 prescribed at zero.
+    mixed = document("mixed_deformation", [[1, 1, 1, 0, 0, 0, mu * gamma, 0, 0],
+                                          [1, 1, 1, 0, 0, 0, -mu * gamma, 0, 0]],
+                     stress_components=["21"])
+    result = run(mixed)
+    first, last = result["steps"]
+    assert first["iterations"] > 0 and last["iterations"] > 0
+    close(first["strain"][6], gamma)
+    close(last["strain"][6], -gamma)
+    assert first["strain"][3] == last["strain"][3] == 0
+    prefix = run(dict(mixed, steps=mixed["steps"][:1]))
+    checkpoint = prefix["checkpoint"]
+    assert checkpoint["value"] == mixed["steps"][0]["value"]
+    assert checkpoint["history"]["F::deformation_gradient"] == first["strain"]
+    resume = dict(mixed, steps=mixed["steps"][1:], checkpoint=checkpoint)
+    replay = run(resume)
+    assert replay["steps"] == [last] and replay["checkpoint"] == result["checkpoint"]
+    invalid_history = dict(checkpoint, history={"F::deformation_gradient": [0] * 9})
+    assert "det F" in run(dict(resume, checkpoint=invalid_history), 2)["error"]
+
+    # The first full Newton correction crosses det F = 0. The half-step starts at
+    # the reference deformation and finds a valid compressive state.
+    compression = document("mixed_deformation", [[-20, 1, 1, 0, 0, 0, 0, 0, 0]], stress_components=["11"])
+    failed = run(compression, 1)
+    assert "det F" in failed["error"] and failed["steps"] == []
+    assert failed["checkpoint"]["value"] == [0, 1, 1, 0, 0, 0, 0, 0, 0]
+    assert failed["checkpoint"]["history"]["F::deformation_gradient"] == identity
+    refined = run(dict(compression, max_cutbacks=1))
+    assert len(refined["steps"]) == 2, refined
+    for part, time in zip(refined["steps"], [0.5, 1]):
+        assert part["cutbacks"] == 1 and part["requested_time"] == 1 and part["time"] == time
+        assert 0 < part["strain"][0] < 1 and part["strain"][1:3] == [1, 1]
+        close(part["stress"][0], -20 * time)
+
+    # Prescribing an inverted endpoint fails after a valid provisional half-step.
+    inverted = document("deformation", [identity, [-0.5, *identity[1:]]], max_cutbacks=1)
+    failed = run(inverted, 1)
+    assert "det F" in failed["error"] and failed["steps"] == [reference]
+    assert failed["failed_attempt"]["time"] == 2 and failed["failed_attempt"]["cutbacks"] == 1
+    assert failed["checkpoint"]["history"]["F::deformation_gradient"] == identity
+
+    overflow = document("deformation", [identity, [1, 1, 1, 1e200, 0, 0, 0, 0, 0]], max_cutbacks=1)
+    failed = run(overflow, 1)
+    assert "non-finite" in failed["error"] and failed["steps"] == [reference], failed
+    assert failed["failed_attempt"]["cutbacks"] == 1
+    assert failed["checkpoint"]["history"]["F::deformation_gradient"] == identity
+
+    for names in [[], ["21", "21"], ["31", "99"], [21], ["11", "22", "33", "12", "13", "23", "21", "31", "32"]]:
+        invalid = run(dict(mixed, stress_components=names), 2)
+        assert "stress_components" in invalid["error"], invalid
+    run(dict(prescribed, stress_components=["21"]), 2)
+    run(dict(prescribed, steps=[{"time": 1, "value": identity[:6]}]), 2)
+    run(dict(prescribed, steps=[{"time": 1, "value": [*identity[:8], "0"]}]), 2)
+    seed = run(dict(prescribed, initial_history={"F::deformation_gradient": [1, 1, 1, 0, 0, 0]}), 2)
+    assert "cannot override load sources" in seed["error"], seed
+    unconnected = document("deformation", [shear])
+    unconnected["model"]["materials"].append({"type": "external_deformation_gradient_source", "name": "other_F"})
+    unconnected["point"]["deformation_gradient_source"] = "other_F"
+    assert "must drive the stress output" in run(unconnected, 2)["error"]
+    unconnected["point"].update(deformation_gradient_source="F", tangent_source="other_law")
+    unconnected["model"]["materials"].append(
+        dict(unconnected["model"]["materials"][1], name="other_law", deformation_gradient_source="other_F")
+    )
+    assert "requires the stress material's" in run(unconnected, 2)["error"]
+    for key, prop in [("stress_property", "other_stress"), ("tangent_property", "other_tangent")]:
+        invalid = dict(prescribed, point=dict(prescribed["point"], **{key: prop}))
+        assert "requires the stress material's" in run(invalid, 2)["error"]
+
+
 def check_invalid(run, valid):
     for changes in [
         {"schema_version": 2},
@@ -337,6 +472,7 @@ def main(tool, plugin):
         check_elastic(run)
         valid = check_j2(run)
         check_scalar(run, str(Path(plugin).resolve()))
+        check_finite_strain(run, str(Path(plugin).resolve()))
         check_invalid(run, valid)
         check_legacy(tool, Path(directory) / "legacy")
 

@@ -103,7 +103,8 @@ if(NUMSIM_MATERIALS_BUILD_TESTS AND NOT NUMSIM_MATERIALS_REPORT_TESTS STREQUAL "
   if(Python3_FOUND)
     numsim_materials_add_plugin(report_plugin_history HEADER "${PROJECT_SOURCE_DIR}/tests/plugins/history_fixture/materials.h"
         MATERIALS history_relaxation=history_fixture::relaxation history_retry=history_fixture::retry
-                  history_diagnostics=history_fixture::diagnostics)
+                  history_diagnostics=history_fixture::diagnostics
+                  matlaw_NeoHooke=numsim::materials::generated::matlaw_NeoHooke)
     add_test(NAME report_history COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/history_cli.py
              $<TARGET_FILE:material_report> $<TARGET_FILE:report_plugin_history>)
     set_tests_properties(report_history PROPERTIES LABELS report TIMEOUT 120)

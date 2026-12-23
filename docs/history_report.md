@@ -109,21 +109,73 @@ scalar output name when the law publishes its iteration count. Likewise,
 `point.yield` and `point.dissipation` map to scalar diagnostic outputs.
 Omitting tangent from `outputs` skips derivative registration.
 
+## Finite-strain hyperelastic laws
+
+Use `deformation` for prescribed deformation gradients. Each step supplies
+the nine components of the absolute deformation gradient F in the order
+11, 22, 33, 12, 13, 23, 21, 31, 32. The reference starts at the identity.
+The determinant of each deformation gradient evaluated by the driver must
+be positive and finite.
+
+MatLaw 1 generates a material with `stress` (first Piola–Kirchhoff stress P),
+`tangent` (dP/dF), and `strain_energy` (energy per reference volume) from an
+energy law. Build its header as a plugin using the same toolchain as the report.
+The history point reads the `stress` and `tangent` properties from the same
+material.
+The example uses the Neo-Hooke material from the `report_plugin_history` test
+target.
+
+```json
+{
+  "schema_version": 1,
+  "control": "deformation",
+  "plugins": ["libreport_plugin_history.so"],
+  "units": {"time": "s", "strain": "1", "stress": "MPa"},
+  "model": {"materials": [
+    {"type": "external_deformation_gradient_source", "name": "F"},
+    {"type": "matlaw_NeoHooke", "name": "law", "deformation_gradient_source": "F",
+     "p_mu": 4, "p_lambda": 7.5}
+  ]},
+  "point": {"deformation_gradient_source": "F", "stress_source": "law"},
+  "steps": [
+    {"time": 1, "value": [1.1, 1, 1, 0, 0, 0, 0, 0, 0]},
+    {"time": 2, "value": [1.1, 1, 1, 0.1, 0, 0, 0, 0, 0]}
+  ]
+}
+```
+
+For `mixed_deformation`, supply `stress_components` with one to eight distinct
+names from the nine above. Each step's `value` supplies target P in those slots
+and absolute F in the other slots. For example, with `["22", "33"]`, the value
+`[1.1, 0, 0, 0, 0, 0, 0, 0, 0]` prescribes an axial stretch and zero transverse
+P. The reference target in every stress-controlled slot is zero. Newton uses the
+last accepted F for the unknown components at the start of each substep. Keep
+enough independent F components prescribed to constrain rigid rotations.
+
+Finite-strain rows store solved F in `strain` and first Piola–Kirchhoff stress
+in `stress`, both in the same nine-component order. The optional `tangent`
+has rows for P and columns for F, with independent upper and lower shear entries.
+Accepted rows also include `second_piola` ($F^{-1}P$), `cauchy`
+($PF^T/\det F$), and `energy` when the stress material publishes a scalar
+`strain_energy`. Stress and energy density use the supplied stress unit.
+The checkpoint carries the prescribed F/P target in `value` and the solved F
+in the deformation-gradient source's history.
+
 ## Results and restart
 
-Start at time zero with zero load and the graph's initial state. Optional
+Start at time zero at the reference load and the graph's initial state. Optional
 `initial_history` overrides named internal history properties. Supply finite
 scalars or six-component symmetric tensors. Each time must be strictly
 greater than the preceding time. On a numerical failure, `max_cutbacks`
 (default 0, maximum 12) allows successive bisections of the entire requested
-interval with linear interpolation of each prescribed component. Stress and
-mixed control use Newton iterations from the last accepted strain. For changes in loading
-direction near yield, enable cutbacks if the full step fails.
+interval with linear interpolation of each prescribed component. Small-strain
+stress and mixed control use Newton iterations from the last accepted strain.
+For changes in loading direction near yield, enable cutbacks if the full step fails.
 
 The result includes `schema_version`, `status`, `units`, `steps` and
 `checkpoint` for a valid run. Each accepted substep records its endpoint
 `time`, original `requested_time`, bisection level `cutbacks`, `strain`,
-`stress`, `converged` and `iterations` (outer Newton corrections for native histories).
+`stress`, `converged` and `iterations` (outer Newton corrections for tensor histories).
 The optional `outputs` list selects diagnostics. All are selected by default,
 and unavailable diagnostics are null.
 

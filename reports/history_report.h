@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "history_finite.h"
 #include "history_native.h"
 #include "history_scalar.h"
 #include "numsim-materials/postprocessing/property_console_logger.h"
@@ -39,7 +40,7 @@ inline std::vector<double> components(json const &v, std::size_t width) {
 }
 
 // Across processes use named, finite JSON values for the supported history types.
-// Include the driver's accepted inputs so stress control resumes at the same strain.
+// Include the driver's accepted inputs so stress control resumes at the same strain or F.
 inline json history(point_type &point, json const *seed = nullptr, bool restart = false) {
   if (seed && !seed->is_object())
     throw std::invalid_argument("history must be an object");
@@ -51,10 +52,11 @@ inline json history(point_type &point, json const *seed = nullptr, bool restart 
     auto const &id = prop->traits().id;
     auto const name = id.owner + "::" + id.name;
     bool const supplied = seed && seed->contains(name);
+    auto const *owner = supplied ? point.context().find(id.owner) : nullptr;
+    auto const *deformation = dynamic_cast<nm::external_deformation_gradient_source<policy> const *>(owner);
     if (supplied) {
-      auto const *owner = point.context().find(id.owner);
       if (!restart && (dynamic_cast<nm::external_strain_source<policy> const *>(owner) ||
-                       dynamic_cast<nm::external_scalar_source<policy> const *>(owner)))
+                       dynamic_cast<nm::external_scalar_source<policy> const *>(owner) || deformation))
         throw std::invalid_argument("initial_history cannot override load sources");
       ++matched;
     }
@@ -65,7 +67,13 @@ inline json history(point_type &point, json const *seed = nullptr, bool restart 
     } else if (auto *tensor = dynamic_cast<nm::history_property<point_type::tensor2> *>(prop)) {
       if (supplied) {
         auto const values = components(seed->at(name), restart ? 9 : 6);
-        tensor->old_value() = report::parse_tensor<double>(values);
+        auto const value = report::parse_tensor<double>(values);
+        if (deformation) {
+          auto const J = tmech::det(value);
+          if (!std::isfinite(J) || J <= 0)
+            throw std::invalid_argument("checkpoint det F must be positive and finite");
+        }
+        tensor->old_value() = value;
       }
       for (auto [i, j] : nm::full_indices)
         result[name].push_back(tensor->old_value()(i, j));
@@ -106,6 +114,7 @@ struct request {
   std::vector<target> steps;
   int max_cutbacks;
   std::set<std::string> outputs;
+  bool finite;
 
   explicit request(json const &doc) {
     require_known_keys(doc, {"schema_version", "model", "point", "plugins", "control", "stress_components", "units", "steps",
@@ -113,18 +122,22 @@ struct request {
     if (report::detail::as_count(doc.at("schema_version"), "schema_version", 1) != 1)
       throw std::invalid_argument("unsupported history schema_version");
     auto const &control = doc.at("control");
-    if (control != "strain" && control != "stress" && control != "mixed" && control != "scalar_strain")
+    finite = control == "deformation" || control == "mixed_deformation";
+    if (!finite && control != "strain" && control != "stress" && control != "mixed" && control != "scalar_strain")
       throw std::invalid_argument("unsupported control");
-    if (control != "mixed" && doc.contains("stress_components"))
+    bool const mixed = control == "mixed" || control == "mixed_deformation";
+    if (!mixed && doc.contains("stress_components"))
       throw std::invalid_argument("stress_components requires mixed control");
-    if (control == "mixed") {
+    auto const tensor_width = finite ? nm::full_components.size() : nm::symmetric_components.size();
+    if (mixed) {
       if (!doc.contains("stress_components"))
         throw std::invalid_argument("mixed control requires stress_components");
       auto const &names = doc.at("stress_components");
-      if (!names.is_array() || names.empty() || names.size() >= nm::symmetric_components.size())
-        throw std::invalid_argument("stress_components must be an array of one to five component names");
+      if (!names.is_array() || names.empty() || names.size() >= tensor_width)
+        throw std::invalid_argument(finite ? "stress_components must be an array of one to eight component names"
+                                           : "stress_components must be an array of one to five component names");
     }
-    auto const width = control == "scalar_strain" ? 1u : 6u;
+    auto const width = control == "scalar_strain" ? 1u : tensor_width;
     auto const &units = doc.at("units");
     require_known_keys(units, {"time", "strain", "stress"});
     for (auto const *key : {"time", "strain", "stress"})
@@ -151,6 +164,14 @@ struct request {
       if (doc.contains(key))
         identity[key] = doc.at(key);
     start = {0, std::vector<double>(width)};
+    if (finite) {
+      auto const names = finite_history::stress_components(doc);
+      for (std::size_t a = 0; a < nm::full_indices.size(); ++a) {
+        auto const [i, j] = nm::full_indices[a];
+        if (i == j && std::ranges::find(names, nm::full_components[a]) == names.end())
+          start.value[a] = 1;
+      }
+    }
     if (doc.contains("checkpoint")) {
       auto const &cp = doc.at("checkpoint");
       require_known_keys(cp, {"identity", "time", "value", "history"});
@@ -197,6 +218,8 @@ bool advance(Adapter &adapter, request const &req, target const &from, target co
           next.value[j] = std::lerp(from.value[j], to.value[j], fraction);
         auto row = adapter.trial(previous.time, next.time, previous.value, next.value);
         if (!row.at("converged").template get<bool>()) {
+          if (req.finite)
+            check_finite(row);
           for (auto const *key : {"strain", "stress", "iterations", "return_map_iterations"})
             if (row.contains(key))
               attempt[key] = row.at(key);
@@ -277,8 +300,13 @@ inline int execute(std::filesystem::path const &path) {
     for (auto const *material : model.context().materials())
       if (dynamic_cast<nm::property_console_logger<policy> const *>(material))
         throw std::invalid_argument("property_console_logger writes to stdout; select history outputs instead");
-    auto result = doc.at("control") == "scalar_strain" ? run<scalar_history>(doc, req, model.context())
-                                                       : run<native_history>(doc, req, model.context());
+    json result;
+    if (req.finite)
+      result = run<finite_history>(doc, req, model.context());
+    else if (doc.at("control") == "scalar_strain")
+      result = run<scalar_history>(doc, req, model.context());
+    else
+      result = run<native_history>(doc, req, model.context());
     result["defaulted_parameters"] = std::move(defaults);
     std::cout << result.dump() << '\n';
     return result.at("status") == "success" ? 0 : 1;
