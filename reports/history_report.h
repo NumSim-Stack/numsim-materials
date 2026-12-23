@@ -108,13 +108,22 @@ struct request {
   std::set<std::string> outputs;
 
   explicit request(json const &doc) {
-    require_known_keys(doc, {"schema_version", "model", "point", "plugins", "control", "units", "steps",
+    require_known_keys(doc, {"schema_version", "model", "point", "plugins", "control", "stress_components", "units", "steps",
                              "initial_history", "checkpoint", "outputs", "max_cutbacks"});
     if (report::detail::as_count(doc.at("schema_version"), "schema_version", 1) != 1)
       throw std::invalid_argument("unsupported history schema_version");
     auto const &control = doc.at("control");
-    if (control != "strain" && control != "stress" && control != "scalar_strain")
+    if (control != "strain" && control != "stress" && control != "mixed" && control != "scalar_strain")
       throw std::invalid_argument("unsupported control");
+    if (control != "mixed" && doc.contains("stress_components"))
+      throw std::invalid_argument("stress_components requires mixed control");
+    if (control == "mixed") {
+      if (!doc.contains("stress_components"))
+        throw std::invalid_argument("mixed control requires stress_components");
+      auto const &names = doc.at("stress_components");
+      if (!names.is_array() || names.empty() || names.size() >= nm::symmetric_components.size())
+        throw std::invalid_argument("stress_components must be an array of one to five component names");
+    }
     auto const width = control == "scalar_strain" ? 1u : 6u;
     auto const &units = doc.at("units");
     require_known_keys(units, {"time", "strain", "stress"});
@@ -138,7 +147,7 @@ struct request {
       outputs = diagnostics;
     }
 
-    for (auto const *key : {"schema_version", "model", "point", "control", "units", "plugins"})
+    for (auto const *key : {"schema_version", "model", "point", "control", "stress_components", "units", "plugins"})
       if (doc.contains(key))
         identity[key] = doc.at(key);
     start = {0, std::vector<double>(width)};
