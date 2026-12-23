@@ -35,18 +35,12 @@ public:
   }
 
   finite_history(context &ctx, json const &doc)
-      : m_driver(ctx, numsim::materials::report::parse_point<policy>(doc)) {
+      : m_driver(ctx, point_parameters(doc)) {
     auto const &point_spec = doc.at("point");
     auto const deformation_source = point_spec.at("deformation_gradient_source").get<std::string>();
     auto const stress_source = point_spec.at("stress_source").get<std::string>();
-    auto const tangent_source = point_spec.value("tangent_source", std::string{});
-    if (!ctx.has_path(stress_source, point_spec.value("stress_property", "stress"),
-                      deformation_source, "deformation_gradient"))
+    if (!ctx.has_path(stress_source, "stress", deformation_source, "deformation_gradient"))
       throw std::invalid_argument("finite history point.deformation_gradient_source must drive the stress output");
-    if (!tangent_source.empty() && tangent_source != stress_source &&
-        !ctx.has_path(tangent_source, point_spec.value("tangent_property", "tangent"),
-                      deformation_source, "deformation_gradient"))
-      throw std::invalid_argument("finite history point.deformation_gradient_source must drive the separate tangent output");
     m_energy = numsim::materials::property_value<double>(ctx.find_property(stress_source, "strain_energy"));
     auto const names = stress_components(doc);
     std::vector<std::string_view> const views(names.begin(), names.end());
@@ -82,6 +76,16 @@ public:
   }
 
 private:
+  static policy::ParameterHandler point_parameters(json const &doc) {
+    auto params = numsim::materials::report::parse_point<policy>(doc);
+    auto const &point = doc.at("point");
+    auto const tangent_source = point.value("tangent_source", std::string{});
+    if ((!tangent_source.empty() && tangent_source != point.at("stress_source").get<std::string>()) ||
+        point.value("stress_property", "stress") != "stress" || point.value("tangent_property", "tangent") != "tangent")
+      throw std::invalid_argument("finite history requires the stress material's 'stress' and 'tangent' properties");
+    return params;
+  }
+
   static values read_components(tensor2 const &tensor) {
     values result{};
     for (std::size_t a = 0; a < components; ++a) {

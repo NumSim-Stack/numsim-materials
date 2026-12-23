@@ -217,13 +217,15 @@ bool advance(Adapter &adapter, request const &req, target const &from, target co
         for (std::size_t j = 0; j < next.value.size(); ++j)
           next.value[j] = std::lerp(from.value[j], to.value[j], fraction);
         auto row = adapter.trial(previous.time, next.time, previous.value, next.value);
-        check_finite(row);
         if (!row.at("converged").template get<bool>()) {
+          if (req.finite)
+            check_finite(row);
           for (auto const *key : {"strain", "stress", "iterations", "return_map_iterations"})
             if (row.contains(key))
               attempt[key] = row.at(key);
           throw nm::cutback_error("step did not converge");
         }
+        check_finite(row);
         point.accept();
         check_finite(history(point));
         row["requested_time"] = to.time;

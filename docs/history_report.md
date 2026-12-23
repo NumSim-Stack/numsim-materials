@@ -120,6 +120,8 @@ be positive and finite.
 MatLaw 1 generates a material with `stress` (first Piola–Kirchhoff stress P),
 `tangent` (dP/dF), and `strain_energy` (energy per reference volume) from an
 energy law. Build its header as a plugin using the same toolchain as the report.
+The history point reads the `stress` and `tangent` properties from the same
+material.
 The example uses the Neo-Hooke material from the `report_plugin_history` test
 target.
 

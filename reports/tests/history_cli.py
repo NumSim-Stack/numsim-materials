@@ -68,6 +68,13 @@ def check_elastic(run):
         invalid = run(dict(resumed, stress_components=changed), 2)
         assert "checkpoint conflicts" in invalid["error"], invalid
 
+    materials = doc["model"]["materials"]
+    overflow = dict(doc, model={"materials": [materials[0], dict(materials[1], K=1e308)]},
+                    point=dict(doc["point"], max_iter=0))
+    failed = run(overflow, 1)
+    assert failed["failed_attempt"]["iterations"] == 0, failed
+    assert len(failed["failed_attempt"]["strain"]) == len(failed["failed_attempt"]["stress"]) == 6, failed
+
 
 def check_j2(run):
     bulk, shear_modulus, yield_stress, hardening = 5000, 2000, 10, 500
@@ -278,9 +285,10 @@ def check_finite_strain(run, plugin):
             plugins=[plugin], **options,
         )
 
-    prescribed = document("deformation", [identity, shear])
+    stretch = 1.2
+    prescribed = document("deformation", [identity, shear, [stretch, *identity[1:]]])
     baseline = run(prescribed)
-    reference, row = baseline["steps"]
+    reference, row, dilated = baseline["steps"]
     assert reference["stress"] == [0] * 9 and reference["energy"] == 0, reference
     assert row["strain"] == shear and row["iterations"] == 0, row
     assert row["state"] is row["yield"] is row["dissipation"] is row["return_map_iterations"] is None
@@ -290,6 +298,20 @@ def check_finite_strain(run, plugin):
         expected = [0, normal, 0, mu * gamma, 0, 0, mu * gamma, 0, 0]
         for actual, component in zip(row[key], expected):
             close(actual, component)
+
+    # Uniaxial stretch changes volume. The Piola pullback and the Cauchy
+    # push-forward have different stretch factors in the axial and lateral slots.
+    log_j = math.log(stretch)
+    axial = mu * (stretch - 1 / stretch) + lam * log_j / stretch
+    lateral = lam * log_j
+    for key, primary, transverse in [
+        ("stress", axial, lateral),
+        ("second_piola", axial / stretch, lateral),
+        ("cauchy", axial, lateral / stretch),
+    ]:
+        for actual, component in zip(dilated[key], [primary, transverse, transverse, 0, 0, 0, 0, 0, 0]):
+            close(actual, component)
+    close(dilated["energy"], mu * (stretch**2 - 1) / 2 - mu * log_j + lam * log_j**2 / 2)
 
     # Perturb F12 and F21 independently, as well as the other seven components.
     h = 1e-6
@@ -334,7 +356,8 @@ def check_finite_strain(run, plugin):
     assert failed["checkpoint"]["value"] == [0, 1, 1, 0, 0, 0, 0, 0, 0]
     assert failed["checkpoint"]["history"]["F::deformation_gradient"] == identity
     refined = run(dict(compression, max_cutbacks=1))
-    for part, time in zip(refined["steps"], [0.5, 1], strict=True):
+    assert len(refined["steps"]) == 2, refined
+    for part, time in zip(refined["steps"], [0.5, 1]):
         assert part["cutbacks"] == 1 and part["requested_time"] == 1 and part["time"] == time
         assert 0 < part["strain"][0] < 1 and part["strain"][1:3] == [1, 1]
         close(part["stress"][0], -20 * time)
@@ -368,7 +391,10 @@ def check_finite_strain(run, plugin):
     unconnected["model"]["materials"].append(
         dict(unconnected["model"]["materials"][1], name="other_law", deformation_gradient_source="other_F")
     )
-    assert "must drive the separate tangent output" in run(unconnected, 2)["error"]
+    assert "requires the stress material's" in run(unconnected, 2)["error"]
+    for key, prop in [("stress_property", "other_stress"), ("tangent_property", "other_tangent")]:
+        invalid = dict(prescribed, point=dict(prescribed["point"], **{key: prop}))
+        assert "requires the stress material's" in run(invalid, 2)["error"]
 
 
 def check_invalid(run, valid):
