@@ -1,8 +1,10 @@
 #ifndef VON_MISES_STATE_FUNCTION_H
 #define VON_MISES_STATE_FUNCTION_H
 
+#include <algorithm>
 #include <cmath>
 #include <tmech/tmech.h>
+#include "numsim-materials/core/errors.h"
 #include "numsim-materials/core/material_base.h"
 #include "numsim-materials/core/parameter_helpers.h"
 
@@ -50,14 +52,25 @@ public:
     const auto& eps = m_strain.get();
     const auto I = tmech::eye<value_type, Dim, 2>();
     const auto trace_eps = tmech::trace(eps);
-    const auto dev_eps = eps - (trace_eps / value_type{Dim}) * I;
-    const auto norm_sq = tmech::dcontract(dev_eps, dev_eps);
+    const tensor2 dev_eps{eps - (trace_eps / value_type{Dim}) * I};
+    value_type scale{0};
+    for (auto component : dev_eps) {
+      if (!std::isfinite(component))
+        throw cutback_error("von Mises equivalent strain has a nonfinite deviator");
+      scale = std::max(scale, std::abs(component));
+    }
 
-    m_eps_eq = std::sqrt(value_type{2.0 / 3.0} * norm_sq);
-
-    if (m_eps_eq > value_type{1e-30}) {
-      m_deps_eq = (value_type{2.0 / 3.0} / m_eps_eq) * dev_eps;
+    // Scale before squaring so both the norm and gradient stay valid at small positive strains.
+    if (scale > 0) {
+      const tensor2 scaled{dev_eps / scale};
+      const value_type factor{2.0 / 3.0};
+      const auto scaled_eq = std::sqrt(factor * tmech::dcontract(scaled, scaled));
+      m_eps_eq = scale * scaled_eq;
+      if (!std::isfinite(m_eps_eq))
+        throw cutback_error("von Mises equivalent strain is nonfinite");
+      m_deps_eq = (factor / scaled_eq) * scaled;
     } else {
+      m_eps_eq = 0;
       m_deps_eq = tensor2{};
     }
     if (base::want_partials())

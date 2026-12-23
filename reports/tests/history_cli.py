@@ -235,6 +235,14 @@ def check_damage(run):
     prefix = run(dict(doc, steps=doc["steps"][:2]))
     replay = run(dict(doc, steps=doc["steps"][2:], checkpoint=prefix["checkpoint"]))
     assert replay["steps"] == result["steps"][2:] and replay["checkpoint"] == result["checkpoint"]
+    names = {m["name"]: f'domain::{m["name"]}' for m in model}
+
+    def qualified(spec):
+        return {key: names.get(value, value) if isinstance(value, str) else value for key, value in spec.items()}
+
+    named = run(dict(doc, model={"materials": [qualified(m) for m in model]}, point=qualified(point)))
+    assert named["steps"] == result["steps"]
+
     seed = {"yield::kappa": prefix["checkpoint"]["history"]["yield::kappa"]}
     seeded = run(dict(doc, initial_history=seed, steps=doc["steps"][2:3]))["steps"][0]
     assert seeded == result["steps"][2] and seeded["dissipation"] == 0
@@ -258,6 +266,25 @@ def check_damage(run):
             minus[column] -= h
             for i, (p, m) in enumerate(zip(replay_at(plus)["stress"], replay_at(minus)["stress"])):
                 assert math.isclose(tangent[i][column], (p - m) / (2 * h), rel_tol=1e-7, abs_tol=1e-6)
+
+    # The unscaled deviator squared underflows, but the damage branch and its
+    # derivative remain representable at this threshold and modulus.
+    tiny_parameters = {
+        "yield": {"kappa_critical": 1e-170},
+        "law": {"kappa_0": 1e-170, "beta": 1e170, "d_max": 0.95},
+        "elastic": {"K": 5e150, "G": 2e150},
+    }
+    tiny_model = [dict(m, **tiny_parameters.get(m["name"], {})) for m in model]
+
+    def tiny_at(load):
+        return run(history("strain", tiny_model, point, [(1, shear(load))]))["steps"][0]
+
+    load, h = 2e-170, 1e-176
+    tiny = tiny_at(load)
+    assert tiny["active"] and 0 < tiny["state"]["damage"] < 0.95, tiny
+    assert math.isclose(tiny["state"]["equivalent_strain"], 2 * load / math.sqrt(3), rel_tol=1e-12)
+    difference = (tiny_at(load + h)["stress"][3] - tiny_at(load - h)["stress"][3]) / (2 * h)
+    assert math.isclose(tiny["tangent"][3][3], difference, rel_tol=1e-7)
 
     # A converged provisional half-step rolls back when the full target fails.
     stall_model = [dict(m, d_max=0.95) if m["name"] == "law" else m for m in model]

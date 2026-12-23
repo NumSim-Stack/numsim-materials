@@ -194,7 +194,7 @@ private:
     return {*law, point().history<double>(yield_source, "kappa"),
             point().output<double>(state_source, "equivalent_strain"),
             point().output<double>(law_source, "damage"), point().output<tensor2>(elastic_source, "stress"),
-            point().derivative<tensor4>(damaged.name() + "::damaged_stress", strain_source), kappa_0};
+            ctx.derivative<tensor4>(damaged.name(), "damaged_stress", strain_source, "strain"), kappa_0};
   }
 
   static values read_components(tensor2 const &tensor) {
