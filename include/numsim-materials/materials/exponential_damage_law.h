@@ -38,7 +38,8 @@ public:
   [[nodiscard]] std::pair<value_type, value_type> evaluate(value_type kappa) const noexcept {
     auto const ratio{base::kappa_0() / kappa};
     auto const e{std::exp(m_beta * (base::kappa_0() - kappa))};
-    return {1 - ratio * e, ratio * e * (1 / kappa + m_beta)};
+    auto const retained{ratio * e};
+    return {1 - retained, retained / kappa + retained * m_beta};
   }
 
 private:

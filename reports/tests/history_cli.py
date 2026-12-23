@@ -192,6 +192,140 @@ def check_j2(run):
     return document("strain", strain)
 
 
+def check_damage(run):
+    bulk, shear_modulus, kappa_0, beta, cap = 5000, 2000, 0.002, 300, 0.6
+    point = {"strain_source": "strain", "stress_source": "damaged",
+             "stress_property": "damaged_stress", "tangent_property": "damaged_tangent"}
+    model = [
+        {"type": "external_strain_source", "name": "strain"},
+        {"type": "von_mises_state_function", "name": "state", "strain_source": "strain"},
+        {"type": "strain_threshold_yield", "name": "yield", "state_source": "state", "kappa_critical": kappa_0},
+        {"type": "exponential_damage_law", "name": "law", "yield_source": "yield",
+         "kappa_0": kappa_0, "beta": beta, "d_max": cap},
+        {"type": "linear_elasticity", "name": "elastic", "strain_producer_name": "strain",
+         "K": bulk, "G": shear_modulus},
+        {"type": "isotropic_damage", "name": "damaged", "elastic_source": "elastic",
+         "damage_source": "law", "state_source": "state", "yield_source": "yield"},
+    ]
+    loads = [0.001, 0.0022, 0.0012, 0.002, 0.0028, 0.01, 0.02, -0.015]
+    doc = history("strain", model, point, [(i, shear(load)) for i, load in enumerate(loads, 1)])
+    result = run(doc)
+    kappa, damage = kappa_0, 0
+    previous_damage = 0
+    for row, load in zip(result["steps"], loads):
+        state = row["state"]
+        equivalent = 2 * abs(load) / math.sqrt(3)
+        kappa = max(kappa, equivalent)
+        updated_damage = min(cap, 1 - kappa_0 / kappa * math.exp(beta * (kappa_0 - kappa)))
+        undamaged_energy = 2 * shear_modulus * load**2
+        close(state["equivalent_strain"], equivalent)
+        close(state["kappa"], kappa)
+        close(state["damage"], updated_damage)
+        assert previous_damage <= state["damage"] <= cap
+        previous_damage = state["damage"]
+        assert row["active"] == (updated_damage > damage)
+        close(row["stress"][3], (1 - updated_damage) * 2 * shear_modulus * load)
+        close(row["energy"], (1 - updated_damage) * undamaged_energy)
+        close(row["dissipation"], (updated_damage - damage) * undamaged_energy)
+        if not row["active"]:
+            close(row["tangent"][3][3], (1 - updated_damage) * 2 * shear_modulus)
+        damage = updated_damage
+    assert [row["active"] for row in result["steps"]] == [False, True, False, False, True, True, False, False]
+
+    prefix = run(dict(doc, steps=doc["steps"][:2]))
+    replay = run(dict(doc, steps=doc["steps"][2:], checkpoint=prefix["checkpoint"]))
+    assert replay["steps"] == result["steps"][2:] and replay["checkpoint"] == result["checkpoint"]
+    names = {m["name"]: f'domain::{m["name"]}' for m in model}
+
+    def qualified(spec):
+        return {key: names.get(value, value) if isinstance(value, str) else value for key, value in spec.items()}
+
+    named = run(dict(doc, model={"materials": [qualified(m) for m in model]}, point=qualified(point)))
+    assert named["steps"] == result["steps"]
+
+    seed = {"yield::kappa": prefix["checkpoint"]["history"]["yield::kappa"]}
+    seeded = run(dict(doc, initial_history=seed, steps=doc["steps"][2:3]))["steps"][0]
+    assert seeded == result["steps"][2] and seeded["dissipation"] == 0
+    selected = run(dict(doc, outputs=[], steps=doc["steps"][:1]))["steps"][0]
+    assert {"active", "energy"} <= selected.keys()
+    assert not {"state", "dissipation", "tangent"} & selected.keys()
+
+    # Differentiate all stress components against the six tensor-strain controls
+    # from the same committed state, on the active, unloading and capped branches.
+    for load in [0.003, 0.001, 0.01]:
+        value = [0.0002, -0.0001, 0, load, 0.0003, 0.0001]
+
+        def replay_at(value):
+            return run(dict(doc, checkpoint=prefix["checkpoint"], steps=[{"time": 3, "value": value}]))["steps"][0]
+
+        tangent = replay_at(value)["tangent"]
+        h = 1e-8
+        for column in range(6):
+            plus, minus = value.copy(), value.copy()
+            plus[column] += h
+            minus[column] -= h
+            for i, (p, m) in enumerate(zip(replay_at(plus)["stress"], replay_at(minus)["stress"])):
+                assert math.isclose(tangent[i][column], (p - m) / (2 * h), rel_tol=1e-7, abs_tol=1e-6)
+
+    # The unscaled deviator squared underflows, but the damage branch and its
+    # derivative remain representable at this threshold and modulus.
+    tiny_parameters = {
+        "yield": {"kappa_critical": 1e-170},
+        "law": {"kappa_0": 1e-170, "beta": 1e170, "d_max": 0.95},
+        "elastic": {"K": 5e150, "G": 2e150},
+    }
+    tiny_model = [dict(m, **tiny_parameters.get(m["name"], {})) for m in model]
+
+    def tiny_at(load):
+        return run(history("strain", tiny_model, point, [(1, shear(load))]))["steps"][0]
+
+    load, h = 2e-170, 1e-176
+    tiny = tiny_at(load)
+    assert tiny["active"] and 0 < tiny["state"]["damage"] < 0.95, tiny
+    assert math.isclose(tiny["state"]["equivalent_strain"], 2 * load / math.sqrt(3), rel_tol=1e-12)
+    difference = (tiny_at(load + h)["stress"][3] - tiny_at(load - h)["stress"][3]) / (2 * h)
+    assert math.isclose(tiny["tangent"][3][3], difference, rel_tol=1e-7)
+
+    # The unweighted sum 1/kappa + beta overflows even though the tangent is finite.
+    tiny_parameters = {
+        "yield": {"kappa_critical": 5e-309},
+        "law": {"kappa_0": 5e-309, "beta": 1e308, "d_max": 0.95},
+        "elastic": {"K": 5000, "G": 2000},
+    }
+    tiny_model = [dict(m, **tiny_parameters.get(m["name"], {})) for m in model]
+    tiny = tiny_at(math.sqrt(3) * 5e-309)
+    retained = 0.5 * math.exp(-0.5)
+    assert math.isclose(tiny["state"]["damage"], 1 - retained)
+    assert math.isclose(tiny["tangent"][3][3], -4000 * retained)
+
+    # A converged provisional half-step rolls back when the full target fails.
+    stall_model = [dict(m, d_max=0.95) if m["name"] == "law" else m for m in model]
+    start = shear(0.0027)
+    target = [0, 0, 4, -0.005, 0, 0]
+    mixed = history("mixed", stall_model, dict(point, max_iter=1), [(1, start), (2, target)],
+                    stress_components=["33"], max_cutbacks=1)
+    accepted = run(dict(mixed, steps=mixed["steps"][:1]))
+    midpoint = [(a + b) / 2 for a, b in zip(start, target)]
+    provisional = run(dict(mixed, steps=[{"time": 1.5, "value": midpoint}], checkpoint=accepted["checkpoint"]))
+    assert provisional["steps"][0]["iterations"] == 1
+    failed = run(mixed, 1)
+    assert failed["steps"] == accepted["steps"] and failed["checkpoint"] == accepted["checkpoint"]
+    assert failed["failed_attempt"]["time"] == 2 and failed["failed_attempt"]["cutbacks"] == 1
+
+    for graph, error in [
+        ([dict(m, d_max=1) if m["name"] == "law" else m for m in model], "d_max"),
+        ([dict(m, kappa_critical=0.001) if m["name"] == "yield" else m for m in model], "kappa_critical"),
+        ([dict(m, K=0) if m["name"] == "elastic" else m for m in model], "positive K and G"),
+        ([dict(m, strain_source="other") if m["name"] == "state" else m for m in model]
+         + [{"type": "external_strain_source", "name": "other"}], "common strain"),
+        ([dict(m, tangent_source="other") if m["name"] == "damaged" else m for m in model]
+         + [dict(model[4], name="other")], "elastic tangent chain"),
+    ]:
+        assert error in run(dict(doc, model={"materials": graph}), 2)["error"]
+    assert "stress and tangent outputs" in run(dict(doc, point=dict(point, stress_property="stress")), 2)["error"]
+    assert "kappa >= kappa_0" in run(dict(doc, initial_history={"yield::kappa": 0}), 2)["error"]
+
+
 def check_scalar(run, plugin):
     def document(kind, values, **options):
         return history(
@@ -471,6 +605,7 @@ def main(tool, plugin):
 
         check_elastic(run)
         valid = check_j2(run)
+        check_damage(run)
         check_scalar(run, str(Path(plugin).resolve()))
         check_finite_strain(run, str(Path(plugin).resolve()))
         check_invalid(run, valid)

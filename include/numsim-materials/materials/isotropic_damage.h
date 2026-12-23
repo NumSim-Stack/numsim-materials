@@ -50,16 +50,15 @@ public:
         m_damage_source(base::template get_parameter<std::string>("damage_source")),
         m_state_source(base::template get_parameter<std::string>("state_source")),
         m_yield_source(base::template get_parameter<std::string>("yield_source")),
+        // Absent: same material as the stress. An explicit empty string is invalid.
+        m_tangent_source(base::m_parameter_handler.contains("tangent_source")
+                             ? base::template get_parameter<std::string>("tangent_source")
+                             : m_elastic_source),
         // inputs
         m_stress(base::template add_input<tensor2>(
             m_elastic_source, "stress", EdgeKind::Global)),
-        // Absent: same material as the stress. contains() rather than an
-        // empty-string test, so "" is an error and not a fallback.
         m_tangent(base::template add_input<tensor4>(
-            base::m_parameter_handler.contains("tangent_source")
-                ? base::template get_parameter<std::string>("tangent_source")
-                : m_elastic_source,
-            "tangent", EdgeKind::Global)),
+            m_tangent_source, "tangent", EdgeKind::Global)),
         m_damage(base::template add_input<value_type>(
             m_damage_source, "damage", EdgeKind::Global)),
         m_d_damage(base::template add_input<value_type>(
@@ -75,6 +74,8 @@ public:
     base::add_callback(&isotropic_damage::compute_tangent, m_damaged_tangent)
         .reads(m_stress, m_tangent, m_damage, m_d_damage, m_deps_eq, m_is_yielding);
   }
+
+  [[nodiscard]] const std::string& tangent_source() const noexcept { return m_tangent_source; }
 
   static input_parameter_controller parameters() {
     input_parameter_controller para{base::parameters()};
@@ -121,6 +122,7 @@ private:
   const std::string& m_damage_source;
   const std::string& m_state_source;
   const std::string& m_yield_source;
+  const std::string& m_tangent_source;
 
   const input_property<tensor2, property_traits>& m_stress;
   const input_property<tensor4, property_traits>& m_tangent;
