@@ -35,9 +35,19 @@ public:
   }
 
   finite_history(context &ctx, json const &doc)
-      : m_driver(ctx, numsim::materials::report::parse_point<policy>(doc)),
-        m_energy(numsim::materials::property_value<double>(
-            ctx.find_property(doc.at("point").at("stress_source").get<std::string>(), "strain_energy"))) {
+      : m_driver(ctx, numsim::materials::report::parse_point<policy>(doc)) {
+    auto const &point_spec = doc.at("point");
+    auto const deformation_source = point_spec.at("deformation_gradient_source").get<std::string>();
+    auto const stress_source = point_spec.at("stress_source").get<std::string>();
+    auto const tangent_source = point_spec.value("tangent_source", std::string{});
+    if (!ctx.has_path(stress_source, point_spec.value("stress_property", "stress"),
+                      deformation_source, "deformation_gradient"))
+      throw std::invalid_argument("finite history point.deformation_gradient_source must drive the stress output");
+    if (!tangent_source.empty() && tangent_source != stress_source &&
+        !ctx.has_path(tangent_source, point_spec.value("tangent_property", "tangent"),
+                      deformation_source, "deformation_gradient"))
+      throw std::invalid_argument("finite history point.deformation_gradient_source must drive the separate tangent output");
+    m_energy = numsim::materials::property_value<double>(ctx.find_property(stress_source, "strain_energy"));
     auto const names = stress_components(doc);
     std::vector<std::string_view> const views(names.begin(), names.end());
     m_control = numsim::materials::report::detail::in_context("\"stress_components\"",
@@ -94,7 +104,7 @@ private:
   }
 
   driver m_driver;
-  double const *m_energy;
+  double const *m_energy = nullptr;
   driver::control m_control = driver::control::deformation();
   std::array<bool, components> m_stress_components{};
 };

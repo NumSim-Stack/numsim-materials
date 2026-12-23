@@ -346,6 +346,12 @@ def check_finite_strain(run, plugin):
     assert failed["failed_attempt"]["time"] == 2 and failed["failed_attempt"]["cutbacks"] == 1
     assert failed["checkpoint"]["history"]["F::deformation_gradient"] == identity
 
+    overflow = document("deformation", [identity, [1, 1, 1, 1e200, 0, 0, 0, 0, 0]], max_cutbacks=1)
+    failed = run(overflow, 1)
+    assert "non-finite" in failed["error"] and failed["steps"] == [reference], failed
+    assert failed["failed_attempt"]["cutbacks"] == 1
+    assert failed["checkpoint"]["history"]["F::deformation_gradient"] == identity
+
     for names in [[], ["21", "21"], ["31", "99"], [21], ["11", "22", "33", "12", "13", "23", "21", "31", "32"]]:
         invalid = run(dict(mixed, stress_components=names), 2)
         assert "stress_components" in invalid["error"], invalid
@@ -354,6 +360,15 @@ def check_finite_strain(run, plugin):
     run(dict(prescribed, steps=[{"time": 1, "value": [*identity[:8], "0"]}]), 2)
     seed = run(dict(prescribed, initial_history={"F::deformation_gradient": [1, 1, 1, 0, 0, 0]}), 2)
     assert "cannot override load sources" in seed["error"], seed
+    unconnected = document("deformation", [shear])
+    unconnected["model"]["materials"].append({"type": "external_deformation_gradient_source", "name": "other_F"})
+    unconnected["point"]["deformation_gradient_source"] = "other_F"
+    assert "must drive the stress output" in run(unconnected, 2)["error"]
+    unconnected["point"].update(deformation_gradient_source="F", tangent_source="other_law")
+    unconnected["model"]["materials"].append(
+        dict(unconnected["model"]["materials"][1], name="other_law", deformation_gradient_source="other_F")
+    )
+    assert "must drive the separate tangent output" in run(unconnected, 2)["error"]
 
 
 def check_invalid(run, valid):
