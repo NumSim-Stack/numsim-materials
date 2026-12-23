@@ -211,6 +211,7 @@ def check_damage(run):
     doc = history("strain", model, point, [(i, shear(load)) for i, load in enumerate(loads, 1)])
     result = run(doc)
     kappa, damage = kappa_0, 0
+    previous_damage = 0
     for row, load in zip(result["steps"], loads):
         state = row["state"]
         equivalent = 2 * abs(load) / math.sqrt(3)
@@ -220,7 +221,8 @@ def check_damage(run):
         close(state["equivalent_strain"], equivalent)
         close(state["kappa"], kappa)
         close(state["damage"], updated_damage)
-        assert damage <= state["damage"] <= cap
+        assert previous_damage <= state["damage"] <= cap
+        previous_damage = state["damage"]
         assert row["active"] == (updated_damage > damage)
         close(row["stress"][3], (1 - updated_damage) * 2 * shear_modulus * load)
         close(row["energy"], (1 - updated_damage) * undamaged_energy)
